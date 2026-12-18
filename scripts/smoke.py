@@ -12,15 +12,21 @@ def verify_services(visitor):
     from redis import Redis
 
     server = os.getenv("NACOS_ADDR", "127.0.0.1:18848")
-    r = httpx.get(
-        f"http://{server}/nacos/v1/ns/instance/list",
-        params={"serviceName": "tiantian-platform"},
-        trust_env=False,
-        timeout=10,
-    )
-    assert any(
-        h["healthy"] and h["port"] == 8180 for h in r.raise_for_status().json()["hosts"]
-    )
+    for service_name, port in (
+        ("tiantian-gateway", 8180),
+        ("tiantian-insurance", 8183),
+        ("tiantian-rule", 8184),
+    ):
+        r = httpx.get(
+            f"http://{server}/nacos/v1/ns/instance/list",
+            params={"serviceName": service_name},
+            trust_env=False,
+            timeout=10,
+        )
+        hosts = r.raise_for_status().json()["hosts"]
+        assert any(h["healthy"] and h["port"] == port for h in hosts), (
+            f"{service_name} 实例不健康: {hosts}"
+        )
     with psycopg.connect(os.environ["PG_DSN"]) as db:
         count = db.execute(
             "SELECT COUNT(*) FROM checkpoints WHERE thread_id=%s", (visitor,)
@@ -29,7 +35,9 @@ def verify_services(visitor):
     cache = Redis(host="127.0.0.1", port=26379, password=os.environ["STACK_PASSWORD"])
     prefix = "hybrid-" + os.environ["LLM_MODEL"] if "--full" in sys.argv else "bm25"
     assert next(cache.scan_iter(match="tti:faq:" + prefix + ":*"), None) is not None
-    print(f"Nacos 实例健康，已找到 {count} 个会话检查点和当前检索模式的问答缓存")
+    print(
+        f"Nacos 三服务实例健康，已找到 {count} 个会话检查点和当前检索模式的问答缓存"
+    )
 
 
 def check():

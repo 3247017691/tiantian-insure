@@ -18,6 +18,14 @@ os.chdir(ROOT)
 RUNTIME = ROOT / ".runtime"
 RUNTIME.mkdir(exist_ok=True)
 
+PORTS = (8180, 8181, 8182, 8183, 8184)
+BACKEND_JAVA_SERVICES = (
+    (8183, "platform/insurance/target/insurance.jar"),
+    (8184, "platform/rule/target/rule.jar"),
+)
+GATEWAY_JAR = "platform/gateway/target/gateway.jar"
+PYTHON_SERVICES = ((8181, "advisor:app"), (8182, "knowledge_service:app"))
+
 
 def compose(env, *args):
     distro = env.get("TT_WSL_DISTRO")
@@ -101,6 +109,48 @@ UPDATE xxl_job.xxl_job_info SET executor_handler='aggregateVisits',job_desc='dai
     compose(env, "up", "-d", "--wait", "--wait-timeout", "240", *services)
 
 
+def children(proc):
+    try:
+        return psutil.Process(proc.pid).children(recursive=True)
+    except psutil.NoSuchProcess:
+        return []
+
+
+def stop_all(procs):
+    # 先处理 Windows 虚拟环境等父进程创建的子孙进程，再终止父进程。
+    for p in procs:
+        if p.poll() is None:
+            for child in children(p):
+                try:
+                    child.terminate()
+                except psutil.NoSuchProcess:
+                    pass
+            try:
+                p.terminate()
+            except OSError:
+                pass
+    deadline = time.time() + 15
+    for p in procs:
+        if p.poll() is not None:
+            continue
+        try:
+            p.wait(max(0.1, deadline - time.time()))
+        except subprocess.TimeoutExpired:
+            for child in children(p):
+                try:
+                    child.kill()
+                except psutil.NoSuchProcess:
+                    pass
+            try:
+                p.kill()
+            except OSError:
+                pass
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                pass
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--full", action="store_true")
@@ -156,14 +206,14 @@ def main():
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
             )
-        for port in (8180, 8181, 8182):
+        for port in PORTS:
             with socket.socket() as sock:
                 if sock.connect_ex(("127.0.0.1", port)) == 0:
                     raise SystemExit(f"端口 {port} 已被占用")
-        procs.append(
-            subprocess.Popen(["java", "-jar", "platform/target/platform.jar"], env=env)
-        )
-        for port, app in [(8181, "advisor:app"), (8182, "knowledge_service:app")]:
+        # 后端服务先启动，统一网关最后启动。
+        for _, jar in BACKEND_JAVA_SERVICES:
+            procs.append(subprocess.Popen(["java", "-jar", jar], env=env))
+        for port, app in PYTHON_SERVICES:
             procs.append(
                 subprocess.Popen(
                     [
@@ -181,8 +231,9 @@ def main():
                     env=env,
                 )
             )
+        procs.append(subprocess.Popen(["java", "-jar", GATEWAY_JAR], env=env))
         deadline = time.time() + 600
-        for port in (8180, 8181, 8182):
+        for port in PORTS:
             while True:
                 if any(p.poll() is not None for p in procs) or time.time() > deadline:
                     raise SystemExit("启动失败，请查看上方服务日志")
@@ -207,23 +258,15 @@ def main():
         pass
     finally:
         if keepalive:
-            keepalive.stdin.close()
-            keepalive.wait(timeout=10)
-        for p in procs:
-            if p.poll() is None:
-                # Windows 虚拟环境的 python.exe 会再创建解释器进程。
-                if os.name == "nt":
-                    for child in psutil.Process(p.pid).children(recursive=True):
-                        try:
-                            child.terminate()
-                        except psutil.NoSuchProcess:
-                            pass
-                p.terminate()
-        for p in procs:
             try:
-                p.wait(10)
+                keepalive.stdin.close()
+            except OSError:
+                pass
+            try:
+                keepalive.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                p.kill()
+                keepalive.kill()
+        stop_all(procs)
 
 
 if __name__ == "__main__":
