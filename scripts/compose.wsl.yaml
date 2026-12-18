@@ -1,0 +1,14 @@
+# WSL 镜像网络下，Linux 的回环地址可访问 Windows 执行器，Docker 网桥网关则不可。
+services:
+  xxl:
+    network_mode: host
+    ports: !reset []
+    extra_hosts: !override ["host.docker.internal:127.0.0.1"]
+    environment:
+      PARAMS: >-
+        --server.address=127.0.0.1
+        --server.port=18080
+        --spring.datasource.url=jdbc:mysql://127.0.0.1:23306/xxl_job?useUnicode=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+        --spring.datasource.username=tiantian
+        --spring.datasource.password=${STACK_PASSWORD:?}
+        --xxl.job.accessToken=${STACK_PASSWORD:?}

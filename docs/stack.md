@@ -26,7 +26,7 @@ python agent/evaluate.py
 
 ## 中间件版
 
-要求在同一个终端能运行 Docker Compose v2、Java、Maven 和 Python。Windows 可使用 Docker Desktop，或在同一个 WSL 发行版内安装工具。脚本首次下载 [XXL-JOB 2.4.1 初始化 SQL](https://github.com/xuxueli/xxl-job/blob/2.4.1/doc/db/tables_xxl_job.sql)，校验 SHA-256 后，在新数据卷添加示例任务。私有口令随机生成到忽略目录 `.runtime/`，保留数据卷时请保管这些文件。
+要求在同一个终端能运行 Docker Compose v2、Java、Maven 和 Python。Windows 可使用 Docker Desktop，或在同一个 WSL 发行版内安装 Docker 后设置环境变量 `TT_WSL_DISTRO`（例如 `TT_WSL_DISTRO=Ubuntu`），启动脚本会自动叠加 `scripts/compose.wsl.yaml`，让容器内的 XXL-JOB 通过本机回环访问 Windows 执行器。脚本首次下载 [XXL-JOB 2.4.1 初始化 SQL](https://github.com/xuxueli/xxl-job/blob/2.4.1/doc/db/tables_xxl_job.sql)，校验 SHA-256 后，在新数据卷添加示例任务。私有口令随机生成到忽略目录 `.runtime/`，保留数据卷时请保管这些文件。
 
 ```bash
 python scripts/start.py --middleware --verify
@@ -39,7 +39,7 @@ python scripts/start.py --down
 | --- | --- | --- |
 | MySQL | 23306 | 产品、投保单、访问事件、日汇总、调度库 |
 | PostgreSQL | 15432 | LangGraph 检查点和中断恢复 |
-| Redis | 26379 | 以知识库版本和问题摘要隔离的问答缓存，1 小时过期 |
+| Redis | 26379 | 按检索模式与模型、知识库版本及问题摘要隔离的问答缓存，1 小时过期 |
 | RabbitMQ | 15672 | 映射到容器内 AMQP 5672，消费投保申请 |
 | Nacos | 18848、19848 | Spring Cloud Alibaba 服务注册发现，配置来自本项目 |
 | XXL-JOB | 18080、19999 | 调度中心和 Java 执行器，按分钟计算当天累计值 |
@@ -67,7 +67,7 @@ python scripts/start.py --full --evaluate
 python scripts/start.py --down
 ```
 
-知识目录支持 Markdown、TXT、PDF。扫描页文本不足 30 字时触发 RapidOCR，首次运行可能下载 OCR 权重。每块最多 480 字，重叠 60 字。更换语料后重启，按内容摘要建立新集合。更换模型时请使用新的隔离数据库或更新集合版本。检索使用原问题和四路改写，分别送入稠密、稀疏、BM25，按 RRF 融合并去重，交叉编码器重排后取三条证据。评测集在 [cases.json](../agent/cases.json)，检索命中按预期标题判断，RAGAS 分别计算上下文召回率和回答忠实度。
+知识目录支持 Markdown、TXT、PDF。扫描页文本不足 30 字时触发 RapidOCR，首次运行可能下载 OCR 权重。每块最多 480 字，重叠 60 字。更换语料后重启，按内容摘要建立新集合。更换模型时请使用新的隔离数据库或更新集合版本。检索使用原问题和四路改写，分别送入稠密、稀疏、BM25，按 RRF 融合并去重，交叉编码器重排后取三条证据。评测集在 [cases.json](../agent/cases.json)，检索命中按预期标题判断，`agent/evaluate.py` 支持 `--ragas`、`--report` 与 `--concurrency` 参数，每次评测都会绕过 Redis 问答缓存重新检索与生成；通过 `scripts/start.py --full --evaluate` 运行时会将报告写入 `.runtime/evaluation.json`。
 
 ## 支付宝沙箱
 

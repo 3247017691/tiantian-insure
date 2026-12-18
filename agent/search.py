@@ -48,12 +48,23 @@ def tokens(text):
     return list(plain) + [plain[i : i + 2] for i in range(len(plain) - 1)]
 
 
+def chat_options():
+    # Flash 默认思考模式会额外占用输出预算，分类、改写和结构化判分只需短回答。
+    if os.getenv("LLM_MODEL") == "deepseek-flash":
+        return {"extra_body": {"thinking": {"type": "disabled"}}}
+    return {}
+
+
 @lru_cache
 def model():
     from langchain_openai import ChatOpenAI
 
     return ChatOpenAI(
-        model=os.environ["LLM_MODEL"], temperature=0, timeout=45, max_retries=1
+        model=os.environ["LLM_MODEL"],
+        temperature=0,
+        timeout=60,
+        max_retries=1,
+        **chat_options(),
     )
 
 
@@ -102,8 +113,11 @@ class Corpus:
     def answer(self, question):
         if self.cache is None:
             return self.local_answer(question)
+        backend = "hybrid-" + os.environ["LLM_MODEL"] if FULL else "bm25"
         key = (
             "tti:faq:"
+            + backend
+            + ":"
             + self.version
             + ":"
             + hashlib.sha256(question.encode()).hexdigest()

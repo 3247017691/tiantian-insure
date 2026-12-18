@@ -52,7 +52,7 @@ flowchart LR
 | 独立知识服务 | [A2A](agent/knowledge_service.py) · [文档与改写](agent/search.py) · [混合检索](agent/hybrid.py) | 本地 BM25 检索。全栈提供 OCR、Redis、四种改写、BGE-M3、Milvus 稠密与稀疏向量及 BM25 融合、重排 |
 | 评测与回归 | [保险样本](agent/cases.json) · [评测脚本](agent/evaluate.py) · [接口检查](scripts/smoke.py) | 预期章节命中、RAGAS 忠实度和上下文召回率、跨进程业务验证 |
 
-**已验证的范围**包括本地三进程联调、独立数据库联调和模型组件抽查。全套中间件、外部生成模型、RAGAS 裁判及支付宝沙箱尚未全部联调。详见[实测记录](docs/verification.md)。
+**已验证的范围**包括本地三进程联调、独立数据库联调、全套七容器中间件与 DeepSeek + Milvus 混合检索全栈联调、12 题 RAGAS 评测及反例校验，以及支付宝沙箱 RSA2 签名与回调验签单元测试；真实沙箱买家登录付款及公网 HTTPS 异步通知尚未实测。详见[实测记录](docs/verification.md)。
 
 ## 设计取舍与许可
 

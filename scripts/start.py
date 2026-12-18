@@ -19,9 +19,33 @@ RUNTIME = ROOT / ".runtime"
 RUNTIME.mkdir(exist_ok=True)
 
 
+def compose(env, *args):
+    distro = env.get("TT_WSL_DISTRO")
+    cmd = ["docker", "compose"]
+    if distro:
+        if not shutil.which("wsl.exe"):
+            raise SystemExit("TT_WSL_DISTRO 需要 Windows 上的 WSL")
+        cmd = [
+            "wsl.exe",
+            "-d",
+            distro,
+            "--exec",
+            *cmd,
+            "-f",
+            "compose.yaml",
+            "-f",
+            "scripts/compose.wsl.yaml",
+        ]
+        # 只向 WSL 传递本地容器需要的随机口令及项目名。
+        env = {**env, "WSLENV": "STACK_PASSWORD:DB_ROOT_PASSWORD:COMPOSE_PROJECT_NAME"}
+    elif not shutil.which("docker"):
+        raise SystemExit(
+            "需要 Docker Compose v2，或通过 TT_WSL_DISTRO 指定已安装 Docker 的发行版"
+        )
+    subprocess.run([*cmd, *args], env=env, check=True)
+
+
 def infrastructure(env, full):
-    if not shutil.which("docker"):
-        raise SystemExit("需要 Docker Compose v2")
     for name in (
         [
             "LLM_MODEL",
@@ -73,12 +97,8 @@ UPDATE xxl_job.xxl_job_info SET executor_handler='aggregateVisits',job_desc='dai
         + env["STACK_PASSWORD"]
         + "@127.0.0.1:15432/tiantian",
     )
-    subprocess.run(
-        ["docker", "compose", "up", "-d", "--wait", "--wait-timeout", "240"]
-        + ([] if full else ["mysql", "redis", "postgres", "nacos", "rabbit", "xxl"]),
-        env=env,
-        check=True,
-    )
+    services = [] if full else ["mysql", "redis", "postgres", "nacos", "rabbit", "xxl"]
+    compose(env, "up", "-d", "--wait", "--wait-timeout", "240", *services)
 
 
 def main():
@@ -100,7 +120,7 @@ def main():
     if args.down:
         for name in ["STACK_PASSWORD", "DB_ROOT_PASSWORD"]:
             env[name] = (RUNTIME / name).read_text(encoding="utf8").strip()
-        subprocess.run(["docker", "compose", "down"], env=env, check=True)
+        compose(env, "down")
         return
     if args.evaluate and not args.full:
         parser.error("--evaluate 需要 --full")
@@ -110,7 +130,15 @@ def main():
         env.update(STACK="local", SPRING_PROFILES_ACTIVE="local", APP_SANDBOX="false")
     if args.evaluate:
         subprocess.run(
-            [sys.executable, "agent/evaluate.py", "--ragas"], env=env, check=True
+            [
+                sys.executable,
+                "agent/evaluate.py",
+                "--ragas",
+                "--report",
+                str(RUNTIME / "evaluation.json"),
+            ],
+            env=env,
+            check=True,
         )
         return
     if not args.skip_build:
@@ -119,7 +147,15 @@ def main():
             check=True,
         )
     procs = []
+    keepalive = None
     try:
+        # 仅由 Windows 客户端启动容器时，WSL 可能被系统判定为空闲。
+        if (args.middleware or args.full) and env.get("TT_WSL_DISTRO"):
+            keepalive = subprocess.Popen(
+                ["wsl.exe", "-d", env["TT_WSL_DISTRO"], "--exec", "cat"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+            )
         for port in (8180, 8181, 8182):
             with socket.socket() as sock:
                 if sock.connect_ex(("127.0.0.1", port)) == 0:
@@ -170,6 +206,9 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if keepalive:
+            keepalive.stdin.close()
+            keepalive.wait(timeout=10)
         for p in procs:
             if p.poll() is None:
                 # Windows 虚拟环境的 python.exe 会再创建解释器进程。

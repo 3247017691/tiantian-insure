@@ -1,6 +1,8 @@
 package cn.tiantian;
 
 import java.time.LocalDate;
+import java.net.http.HttpClient;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import java.util.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -29,7 +31,10 @@ class Api {
         this.products = products;
         this.orders = orders;
         this.db = db;
-        this.agent = RestClient.create(url);
+        // Uvicorn 的 HTTP/1.1 入口不接受 h2c 升级，避免请求正文丢失。
+        var client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+        this.agent = RestClient.builder().baseUrl(url)
+            .requestFactory(new JdkClientHttpRequestFactory(client)).build();
         this.admin = admin;
         this.sandbox = sandbox;
     }

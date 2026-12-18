@@ -1,9 +1,35 @@
 """对运行中的三个服务发出真实请求，仅使用虚构访客。"""
 
 import sys
+import os
 import time
 from uuid import uuid4
 import httpx
+
+
+def verify_services(visitor):
+    import psycopg
+    from redis import Redis
+
+    server = os.getenv("NACOS_ADDR", "127.0.0.1:18848")
+    r = httpx.get(
+        f"http://{server}/nacos/v1/ns/instance/list",
+        params={"serviceName": "tiantian-platform"},
+        trust_env=False,
+        timeout=10,
+    )
+    assert any(
+        h["healthy"] and h["port"] == 8180 for h in r.raise_for_status().json()["hosts"]
+    )
+    with psycopg.connect(os.environ["PG_DSN"]) as db:
+        count = db.execute(
+            "SELECT COUNT(*) FROM checkpoints WHERE thread_id=%s", (visitor,)
+        ).fetchone()[0]
+        assert count > 0
+    cache = Redis(host="127.0.0.1", port=26379, password=os.environ["STACK_PASSWORD"])
+    prefix = "hybrid-" + os.environ["LLM_MODEL"] if "--full" in sys.argv else "bm25"
+    assert next(cache.scan_iter(match="tti:faq:" + prefix + ":*"), None) is not None
+    print(f"Nacos 实例健康，已找到 {count} 个会话检查点和当前检索模式的问答缓存")
 
 
 def check():
@@ -28,6 +54,9 @@ def check():
             ]
             > 50000
         )
+        before = {
+            r["day_key"]: r["pv"] for r in api.get("metrics").raise_for_status().json()
+        }
         event = {"id": str(uuid4()), "member": True, "page": "home"}
         for _ in range(2):
             api.post("events", json=event).raise_for_status()
@@ -59,6 +88,11 @@ def check():
         assert chat("推荐医疗险")["route"] == "recommend"
         answer = chat("它的等待期多久")
         assert answer["route"] == "knowledge" and answer["sources"]
+        if "--full" in sys.argv:
+            assert "30" in answer["answer"] or "三十" in answer["answer"], (
+                "等待期未命中"
+            )
+            assert any(source.startswith("guide.md#2.") for source in answer["sources"])
         assert chat("今天天气如何")["route"] == "chat"
         for age, label in [("28", "通过"), ("56", "人工")]:
             assert chat("核保")["field"] == "age"
@@ -72,15 +106,19 @@ def check():
                 "chat",
                 "knowledge",
             }
-        for _ in range(75):
+        for _ in range(90):
             if any(
-                row["pv"] > 0 and row["uv"] > 0 and row["dau"] > 0
+                row["pv"] > before.get(row["day_key"], 0)
+                and row["uv"] > 0
+                and row["dau"] > 0
                 for row in api.get("metrics").json()
             ):
                 break
             time.sleep(1)
         else:
             raise AssertionError("日汇总无数据")
+    if os.getenv("SPRING_PROFILES_ACTIVE") == "full":
+        verify_services(user["X-Visitor"])
     print("联调检查完成")
 
 
