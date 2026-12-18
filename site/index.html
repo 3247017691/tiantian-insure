@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f1f6f7" />
+    <title>天天有保 · 保险体验室</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <a class="logo" href="./" aria-label="天天有保首页"
+          ><svg viewBox="0 0 40 42" width="36" height="39" aria-hidden="true">
+            <path d="M20 1 38 8V20Q37 33 20 41 3 33 2 20V8Z" fill="#066965" />
+            <path
+              d="M7 19Q15 13 20 20T33 19M7 25Q15 19 20 26T33 25"
+              fill="none"
+              stroke="#adf0da"
+              stroke-width="3"
+            />
+            <circle fill="#ffe094" cx="21" cy="11" r="4" /></svg
+          >天天有保</a
+        >
+        <nav aria-label="主导航">
+          <button data-page="home" class="selected">产品试算</button
+          ><button data-page="orders">我的保单</button><button data-page="admin">运营看板</button>
+        </nav>
+        <a
+          class="git"
+          href="https://github.com/3247017691/tiantian-insure"
+          target="_blank"
+          rel="noopener"
+          >GitHub ↗</a
+        >
+      </div>
+    </header>
+    <main>
+      <div class="notice">
+        <span id="mode">浏览器演示</span
+        ><span id="hint">所有产品、人物和金额均为虚构，数据仅保存在本机。</span
+        ><button id="reset">重置体验</button>
+      </div>
+      <div class="workspace">
+        <div>
+          <section id="home">
+            <div class="switch" id="catalog" aria-label="选择产品"></div>
+            <div class="paper">
+              <div class="banner">
+                <img src="bay.svg" alt="" />
+                <div>
+                  <small id="type"></small>
+                  <h1 id="title"></h1>
+                  <p id="intro"></p>
+                </div>
+              </div>
+              <form id="quote">
+                <div class="inputs">
+                  <label
+                    >演示年龄<span class="field"
+                      ><input id="age" type="number" min="18" max="60" value="28" required />岁</span
+                    ></label
+                  >
+                  <label
+                    ><span id="amountLabel">保障额度</span
+                    ><span class="field"><select id="amount" aria-label="金额"></select></span
+                  ></label>
+                </div>
+                <div class="bill">
+                  <div><span>预计年交保费</span><strong id="price" aria-live="polite">…</strong></div>
+                  <button class="primary" id="apply">提交投保单</button>
+                </div>
+                <details>
+                  <summary>查看试算过程</summary>
+                  <div id="formula"></div>
+                </details>
+              </form>
+            </div>
+          </section>
+          <section id="orders" class="paper page" hidden>
+            <h1>我的保单</h1>
+            <p>支付确认后生成演示保单。逾期申请将自动关闭。</p>
+            <div id="orderList"></div>
+          </section>
+          <section id="admin" class="paper page" hidden>
+            <h1>运营看板</h1>
+            <p id="metricNote"></p>
+            <div id="metrics"></div>
+            <h2>产品管理</h2>
+            <p>修改费率只影响后续试算，已提交的投保单保留原价。</p>
+            <form id="manage">
+              <label>产品<select id="edit"></select></label>
+              <label
+                >基础费率（小数）<input
+                  required
+                  id="rate"
+                  type="number"
+                  step="0.000001"
+                  min="0.000001"
+                  max="0.1"
+              /></label>
+              <label id="keyLabel" hidden
+                >本地管理令牌<input id="token" autocomplete="off" type="password"
+              /></label>
+              <button class="primary">保存费率</button>
+            </form>
+          </section>
+          <div id="status" role="status"></div>
+        </div>
+        <aside class="paper" id="assistant">
+          <div class="chatHeader">
+            <svg width="46" height="46" viewBox="0 0 46 46" aria-hidden="true">
+              <circle cx="23" cy="23" r="23" fill="#d4f1e6" />
+              <path d="M8 26q0-14 15-14t15 14v7H8Z" fill="#087470" />
+              <rect x="12" y="20" width="22" height="10" rx="5" fill="white" />
+              <path
+                d="M19 24v2m8-2v2M23 12V8"
+                stroke="#07544f"
+                stroke-width="2.5"
+                stroke-linecap="round"
+              />
+              <circle cx="23" cy="8" r="3" fill="#ffaf62" />
+            </svg>
+            <div>
+              <h2>小保助手</h2>
+              <small id="chatMode">交互样例</small>
+            </div>
+          </div>
+          <div id="messages" role="log" aria-label="助手消息"></div>
+          <div id="quick"></div>
+          <form id="chat">
+            <input
+              id="text"
+              aria-label="向小保提问"
+              placeholder="问问小保…"
+              maxlength="300"
+              required
+              autocomplete="off"
+            /><button aria-label="发送" class="primary">↑</button>
+          </form>
+        </aside>
+      </div>
+      <footer>天天有保 · 开源教学项目　仅供技术演示，请勿输入个人或健康信息。</footer>
+    </main>
+  </body>
+</html>

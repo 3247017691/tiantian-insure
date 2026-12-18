@@ -1,0 +1,8 @@
+-r requirements.txt
+pymilvus>=2.6.5,<2.7
+torch>=2.6,<3
+transformers>=4.55,<4.57
+rapidocr>=3.4,<4
+onnxruntime>=1.20
+pymupdf>=1.25
+ragas>=0.4,<0.5
