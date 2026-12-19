@@ -69,7 +69,9 @@ python scripts/start.py --full --evaluate
 python scripts/start.py --down
 ```
 
-知识目录支持多文档 Markdown、TXT 与 PDF（含 `scripts/make_scan_pdf.py` 生成的纯图片扫描件及其 OCR sidecar）。扫描页文本不足 30 字时触发 RapidOCR，缺失 full 依赖时回退旁路文本；切片按标题层级与表格/列表边界结构化切分，单块最多 560 字、重叠 60 字，并保留文档、产品、章节与表格元数据。更换语料后重启，按语料内容摘要校验 Milvus 集合，摘要或切片数不一致时重建并重写全部切片。更换模型时请使用新的隔离数据库或更新集合版本。检索使用原问题和四路改写，分别送入稠密、稀疏、BM25，按 RRF 融合并去重，交叉编码器重排后取三条证据。评测集在 [cases.json](../agent/cases.json)，检索命中按预期来源编号前缀判断，`agent/evaluate.py` 支持 `--ragas`、`--report` 与 `--concurrency` 参数，每次评测都会绕过 Redis 问答缓存重新检索与生成；通过 `scripts/start.py --full --evaluate` 运行时会将报告写入 `.runtime/evaluation.json`。
+知识目录支持多文档 Markdown、TXT 与 PDF（含 `scripts/make_scan_pdf.py` 生成的纯图片扫描件及其 OCR sidecar）。扫描页文本不足 30 字时触发 RapidOCR，缺失 full 依赖时回退旁路文本；切片按标题层级与表格/列表边界结构化切分，单块最多 560 字、重叠 60 字，并保留文档、产品、章节与表格元数据。更换语料后重启，按语料内容摘要校验 Milvus 集合，摘要或切片数不一致时重建并重写全部切片。更换模型时请使用新的隔离数据库或更新集合版本。检索使用原问题和四路改写，分别送入稠密、稀疏、BM25，按 RRF 融合并去重，交叉编码器重排后取三条证据。
+
+评测集在 [cases.json](../agent/cases.json)，共 50 道原创虚构题（单跳事实、多跳对比、责任免除陷阱、知识库未覆盖拒答、非保险拦截五类），检索命中按预期来源编号前缀判断。`agent/evaluate.py` 支持 `--backend bm25|dense|hybrid` 或 `--configs bm25,dense,hybrid` 选择消融配置，`--ragas` 启用本地 BGE-M3 作为 Embedding 后端的四指标判分（Faithfulness、Answer Relevancy、Context Precision、Context Recall），`--strictness`、`--max-contexts`、`--concurrency`、`--case-ids`、`--report`、`--markdown-report` 控制成本与定向复测；每次质量评测都绕过 FAQ 缓存重新检索与生成，另外单独测量 FAQ 缓存未命中/命中延迟。三组消融可逐配置分进程运行后用 `--merge --reports ...` 合并，`docs/evaluation/ablation.json` 与 [评测报告](evaluation/report.md) 为已固化的 50 题实测结果（含 Bad Case 归因、改进复测与预算记录），可直接供前端与 README 引用。无密钥的本地 BM25 快速回归只需运行 `python agent/evaluate.py`；通过 `scripts/start.py --full --evaluate` 运行时仍会将单配置报告写入 `.runtime/evaluation.json`。
 
 ## 支付宝沙箱
 

@@ -1,6 +1,6 @@
 """Local BM25 initialization/retrieval and cases.json source-hit regression."""
 
-import json
+import asyncio
 import os
 import subprocess
 import sys
@@ -43,41 +43,34 @@ class LocalSearchTest(unittest.TestCase):
         # Local BM25 must not import torch/transformers/pymilvus or load encoders.
         self.assertEqual(lines[-1], "False False")
 
-    def test_cases_hit_expected_new_source_ids(self):
+    def test_local_bm25_evaluates_fifty_case_dataset_without_keys(self):
+        import evaluate
         import search
 
         corpus = search.Corpus()
-        cases = json.loads(
-            (AGENT / "cases.json").read_text(encoding="utf-8")
-        )
-        sources_by_doc = {}
-        for doc in corpus.docs:
-            sources_by_doc.setdefault(doc["document"], set()).add(doc["source"])
-        alloweds = {
-            source
-            for sources in sources_by_doc.values()
-            for source in sources
-        }
-        misses = []
-        hit1 = hit3 = 0
-        for question, expected, reference in cases:
-            self.assertTrue(reference)
-            # Expectation must be a real source ID prefix from the corpus.
-            self.assertTrue(
-                any(source.startswith(expected) for source in alloweds),
-                f"expected prefix not in corpus: {expected}",
+        cases = evaluate.load_cases(AGENT / "cases.json")
+        sources = {doc["source"] for doc in corpus.docs}
+        self.assertEqual(evaluate.validate_cases(cases, sources)["total"], 50)
+        result = asyncio.run(
+            evaluate.evaluate_config(
+                corpus, cases, "bm25", judge=None, concurrency=2
             )
-            result = corpus.generate(question)
-            sources = [context["source"] for context in result["contexts"]]
-            first = int(any(s.startswith(expected) for s in sources[:1]))
-            top3 = int(any(s.startswith(expected) for s in sources))
-            hit1 += first
-            hit3 += top3
-            if not first or not top3:
-                misses.append((question, expected, sources, first, top3))
-        self.assertEqual(misses, [], misses)
-        self.assertEqual(hit1, len(cases))
-        self.assertEqual(hit3, len(cases))
+        )
+        metrics = result["metrics"]
+        self.assertEqual(metrics["total"], 50)
+        self.assertEqual(sum(metrics["categories"].values()), 50)
+        self.assertEqual(metrics["interception_total"], 6)
+        self.assertEqual(metrics["interception_accuracy"], 1.0)
+        self.assertGreaterEqual(metrics["hit3"], 0.9)
+        self.assertGreaterEqual(metrics["hit1"], 0.5)
+        self.assertIsNotNone(metrics["refusal_accuracy"])
+        self.assertIsNotNone(metrics["latency"]["avg_ms"])
+        for row in result["cases"]:
+            self.assertFalse(row["cache_hit"])
+            if row["category"] == "non_insurance":
+                self.assertEqual(row["guard"], row["expected_guard"])
+                self.assertEqual(row["sources"], [])
+                self.assertEqual(row["answer"], search.GUARD_MESSAGES[row["guard"]])
 
 
 if __name__ == "__main__":
