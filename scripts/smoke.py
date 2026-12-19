@@ -186,7 +186,15 @@ def check():
             assert "30" in answer["answer"] or "三十" in answer["answer"], (
                 "等待期未命中"
             )
-            assert any(source.startswith("guide.md#2.") for source in answer["sources"])
+            assert any(
+                source.startswith(
+                    (
+                        "harbor-terms.md#等待期与免赔额",
+                        "rider-scan.pdf#第1页/特定药品费用保险金",
+                    )
+                )
+                for source in answer["sources"]
+            ), "等待期来源未命中新条款库"
         assert chat("今天天气如何")["route"] == "chat"
         for age, label in [("28", "通过"), ("56", "人工")]:
             assert chat("核保")["field"] == "age"

@@ -67,7 +67,7 @@ python scripts/start.py --full --evaluate
 python scripts/start.py --down
 ```
 
-知识目录支持 Markdown、TXT、PDF。扫描页文本不足 30 字时触发 RapidOCR，首次运行可能下载 OCR 权重。每块最多 480 字，重叠 60 字。更换语料后重启，按内容摘要建立新集合。更换模型时请使用新的隔离数据库或更新集合版本。检索使用原问题和四路改写，分别送入稠密、稀疏、BM25，按 RRF 融合并去重，交叉编码器重排后取三条证据。评测集在 [cases.json](../agent/cases.json)，检索命中按预期标题判断，`agent/evaluate.py` 支持 `--ragas`、`--report` 与 `--concurrency` 参数，每次评测都会绕过 Redis 问答缓存重新检索与生成；通过 `scripts/start.py --full --evaluate` 运行时会将报告写入 `.runtime/evaluation.json`。
+知识目录支持多文档 Markdown、TXT 与 PDF（含 `scripts/make_scan_pdf.py` 生成的纯图片扫描件及其 OCR sidecar）。扫描页文本不足 30 字时触发 RapidOCR，缺失 full 依赖时回退旁路文本；切片按标题层级与表格/列表边界结构化切分，单块最多 560 字、重叠 60 字，并保留文档、产品、章节与表格元数据。更换语料后重启，按语料内容摘要校验 Milvus 集合，摘要或切片数不一致时重建并重写全部切片。更换模型时请使用新的隔离数据库或更新集合版本。检索使用原问题和四路改写，分别送入稠密、稀疏、BM25，按 RRF 融合并去重，交叉编码器重排后取三条证据。评测集在 [cases.json](../agent/cases.json)，检索命中按预期来源编号前缀判断，`agent/evaluate.py` 支持 `--ragas`、`--report` 与 `--concurrency` 参数，每次评测都会绕过 Redis 问答缓存重新检索与生成；通过 `scripts/start.py --full --evaluate` 运行时会将报告写入 `.runtime/evaluation.json`。
 
 ## 支付宝沙箱
 

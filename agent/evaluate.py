@@ -37,9 +37,10 @@ async def evaluate(judge, report, concurrency):
             # 每次判分都重新检索、生成，不使用已有 FAQ 缓存。
             result = await asyncio.to_thread(corpus.generate, query)
             docs = [c["body"] for c in result["contexts"]]
+            sources = [c["source"] for c in result["contexts"]]
             row = {
-                "hit1": int(any(d.startswith(expected) for d in docs[:1])),
-                "hit3": int(any(d.startswith(expected) for d in docs)),
+                "hit1": int(any(s.startswith(expected) for s in sources[:1])),
+                "hit3": int(any(s.startswith(expected) for s in sources)),
             }
             if judge:
                 args = dict(user_input=query, retrieved_contexts=docs)
