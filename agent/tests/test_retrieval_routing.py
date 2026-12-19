@@ -492,6 +492,32 @@ class FullModeLogicTest(unittest.TestCase):
         )
         self.assertTrue(any("抽象" in system for system in llm.systems()))
 
+    def test_decompose_restores_missing_product_subquestion_and_coverage(self):
+        class PartialLLM:
+            def invoke(self, messages):
+                system = messages[0][1]
+                if "拆成" in system:
+                    return FakeResponse("潮汐五年储蓄险的保障期间和缴费期间组合是什么？")
+                return FakeResponse("依据证据回答")
+
+        class CoverageHybrid(FakeHybrid):
+            def search(self, queries, rerank_query=None, ensure_coverage=False):
+                self.search_calls.append(
+                    (list(queries), rerank_query, ensure_coverage)
+                )
+                return [dict(doc) for doc in self.hybrid_docs]
+
+        question = "潮汐五年储蓄险与松年养老年金保险的保障期间和缴费期间组合分别是什么？"
+        hybrid = CoverageHybrid()
+        corpus = self.make_corpus(model=PartialLLM(), hybrid=hybrid)
+        result = corpus.answer(question, use_cache=False)
+        self.assertEqual(result["strategy"], "DECOMPOSE")
+        queries, rerank_query, ensure_coverage = hybrid.search_calls[-1]
+        self.assertTrue(ensure_coverage)
+        self.assertEqual(rerank_query, question)
+        self.assertTrue(any("潮汐" in query for query in queries))
+        self.assertTrue(any("松年" in query for query in queries))
+
     def test_full_mode_model_classification_on_ambiguous_question(self):
         llm = ScriptedLLM(classification="STEP_BACK")
         hybrid = FakeHybrid()

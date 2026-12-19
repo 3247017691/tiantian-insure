@@ -316,6 +316,29 @@ def _decompose_aspect(text):
     return aspect.strip("的了长短")
 
 
+def _ensure_product_coverage(pieces, question):
+    """Ensure model-generated sub-questions mention every compared product.
+
+    Model decompositions can collapse a two-product comparison into a single
+    product's wording, which leaves the other product's clause out of recall.
+    Keep the model's pieces when they already cover all products; otherwise
+    replace/add the deterministic product-split sub-questions.
+    """
+    entities = _product_entities(question)
+    rule_pieces = rule_decompose(question)
+    if len(entities) < 2 or len(rule_pieces) != len(entities):
+        return pieces
+    result = list(pieces)
+    for entity, rule_piece in zip(entities, rule_pieces):
+        aliases = [entity["full"], entity["short"], entity["english"]]
+        if not any(any(alias in piece for alias in aliases) for piece in result):
+            if len(result) >= 3:
+                result[-1] = rule_piece
+            else:
+                result.append(rule_piece)
+    return _dedupe(result)
+
+
 def rule_decompose(question):
     text = str(question or "").strip()
     entities = _product_entities(text)
@@ -556,6 +579,8 @@ class StrategySelector:
             pieces = self._model_decompose(question) if use_model else None
             if not pieces:
                 pieces = rule_decompose(question)
+            elif len(_product_entities(question)) >= 2:
+                pieces = _ensure_product_coverage(pieces, question)
             pieces = _dedupe(pieces)[:3]
             return pieces or [str(question)]
         if strategy == "HYDE":
@@ -956,7 +981,14 @@ class Corpus:
         weights = [1.0] + [0.4] * max(0, len(queries) - 1)
         return self._bm25_aggregate(queries, weights=weights[: len(queries)])
 
-    def _hybrid_retrieve(self, question, queries):
+    def _hybrid_retrieve(self, question, queries, strategy=None):
+        if strategy == "DECOMPOSE" and len(queries) > 1:
+            try:
+                return self.hybrid.search(
+                    queries, rerank_query=question, ensure_coverage=True
+                )
+            except TypeError:
+                pass
         try:
             return self.hybrid.search(queries, rerank_query=question)
         except TypeError:
@@ -978,7 +1010,7 @@ class Corpus:
             return self._bm25_retrieve(question, strategy, queries)
         if backend == "dense":
             return self._dense_retrieve(queries)
-        return self._hybrid_retrieve(question, queries)
+        return self._hybrid_retrieve(question, queries, strategy)
 
     def retrieve(self, question, *, backend=None):
         backend = self._resolve_backend(backend)

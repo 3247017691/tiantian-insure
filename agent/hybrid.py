@@ -6,12 +6,14 @@ Milvus 集合按语料内容摘要校验并写入全部语义切片，摘要变�
 """
 
 import os
+import threading
 from collections import defaultdict
 from pathlib import Path
 
 from chunking import corpus_digest
 
 DENSE_DIM = 1024
+DEFAULT_TORCH_THREADS = 2
 OUTPUT_FIELDS = [
     "body",
     "source",
@@ -23,32 +25,70 @@ OUTPUT_FIELDS = [
 ]
 
 
-class Encoder:
-    def __init__(self):
-        import torch
-        from transformers import (
-            AutoModel,
-            AutoModelForSequenceClassification,
-            AutoTokenizer,
-        )
+def _configure_torch(torch):
+    raw = os.getenv("TT_TORCH_THREADS", str(DEFAULT_TORCH_THREADS))
+    try:
+        threads = max(1, int(raw))
+    except (TypeError, ValueError):
+        threads = DEFAULT_TORCH_THREADS
+    try:
+        torch.set_num_threads(threads)
+    except Exception:
+        pass
+    return threads
 
-        self.torch = torch
-        path = Path(os.environ["BGE_PATH"])
-        self.tok = AutoTokenizer.from_pretrained(path, local_files_only=True)
-        self.model = AutoModel.from_pretrained(path, local_files_only=True).eval()
-        self.sparse = torch.nn.Linear(self.model.config.hidden_size, 1)
-        self.sparse.load_state_dict(
-            torch.load(path / "sparse_linear.pt", map_location="cpu", weights_only=True)
-        )
-        reranker = os.environ["RERANK_PATH"]
-        self.rt = AutoTokenizer.from_pretrained(reranker, local_files_only=True)
-        self.cross = AutoModelForSequenceClassification.from_pretrained(
-            reranker, local_files_only=True
-        ).eval()
+
+def _load_bge():
+    import torch
+    from transformers import AutoModel, AutoTokenizer
+
+    _configure_torch(torch)
+    path = Path(os.environ["BGE_PATH"])
+    tok = AutoTokenizer.from_pretrained(path, local_files_only=True)
+    model = AutoModel.from_pretrained(path, local_files_only=True).eval()
+    sparse = torch.nn.Linear(model.config.hidden_size, 1)
+    sparse.load_state_dict(
+        torch.load(path / "sparse_linear.pt", map_location="cpu", weights_only=True)
+    )
+    return torch, tok, model, sparse
+
+
+def _load_reranker(torch):
+    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+    reranker = os.environ["RERANK_PATH"]
+    rt = AutoTokenizer.from_pretrained(reranker, local_files_only=True)
+    cross = AutoModelForSequenceClassification.from_pretrained(
+        reranker, local_files_only=True
+    ).eval()
+    return rt, cross
+
+
+class Encoder:
+    """BGE-M3 dense/sparse encoder; the reranker is loaded lazily on first rank()."""
+
+    def __init__(self, *, bge=None, reranker_loader=None):
+        if bge is not None:
+            self.torch, self.tok, self.model, self.sparse = bge
+        else:
+            self.torch, self.tok, self.model, self.sparse = _load_bge()
+        self._reranker_loader = reranker_loader or _load_reranker
+        self._rt = None
+        self._cross = None
+        self._lock = threading.RLock()
+
+    @property
+    def reranker_loaded(self):
+        return self._cross is not None
+
+    def _ensure_reranker(self):
+        if self._cross is None:
+            self._rt, self._cross = self._reranker_loader(self.torch)
+        return self._rt, self._cross
 
     def encode(self, text):
         torch = self.torch
-        with torch.inference_mode():
+        with self._lock, torch.inference_mode():
             x = self.tok(text, max_length=768, truncation=True, return_tensors="pt")
             hidden = self.model(**x).last_hidden_state
             dense = torch.nn.functional.normalize(hidden[:, 0], dim=-1)[0].tolist()
@@ -63,16 +103,18 @@ class Encoder:
         if not docs:
             return []
         torch = self.torch
-        with torch.inference_mode():
-            x = self.rt(
-                [question] * len(docs),
-                [d["body"] for d in docs],
-                padding=True,
-                truncation=True,
-                max_length=512,
-                return_tensors="pt",
-            )
-            scores = self.cross(**x).logits.flatten().tolist()
+        with self._lock:
+            rt, cross = self._ensure_reranker()
+            with torch.inference_mode():
+                x = rt(
+                    [question] * len(docs),
+                    [d["body"] for d in docs],
+                    padding=True,
+                    truncation=True,
+                    max_length=512,
+                    return_tensors="pt",
+                )
+                scores = cross(**x).logits.flatten().tolist()
         return [d for _, d in sorted(zip(scores, docs), key=lambda p: -p[0])][:3]
 
 
@@ -188,12 +230,13 @@ class Hybrid:
         self._upsert_all()
         self.db.load_collection(self.name)
 
-    def search(self, queries, rerank_query=None):
+    def search(self, queries, rerank_query=None, ensure_coverage=False):
         from pymilvus import AnnSearchRequest, RRFRanker
 
         if isinstance(queries, str):
             queries = [queries]
         candidates = {}
+        per_query = []
         for q in queries:
             dense, sparse = self.encoder.encode(q)
             reqs = [
@@ -214,11 +257,30 @@ class Hybrid:
                 limit=6,
                 output_fields=OUTPUT_FIELDS,
             )[0]
+            entities = []
             for h in hits:
-                candidates[h["id"]] = dict(h["entity"])
-        return self.encoder.rank(
+                entity = dict(h["entity"])
+                candidates[h["id"]] = entity
+                entities.append(entity)
+            per_query.append((q, entities))
+        ranked = self.encoder.rank(
             rerank_query or queries[0], list(candidates.values())
         )
+        if ensure_coverage and len(queries) > 1:
+            chosen = list(ranked[:3])
+            covered = {doc.get("source") for doc in chosen}
+            for q, entities in per_query:
+                if not entities:
+                    continue
+                top = self.encoder.rank(q, entities)[:1]
+                if top and top[0].get("source") not in covered:
+                    if len(chosen) >= 3:
+                        removed = chosen.pop()
+                        covered.discard(removed.get("source"))
+                    chosen.append(top[0])
+                    covered.add(top[0].get("source"))
+            ranked = chosen[:3]
+        return ranked
 
     def dense_search(self, queries, rerank_query=None, limit=3):
         """BGE-M3 dense-vector-only retrieval (no sparse/BM25 fusion or rerank)."""
@@ -231,7 +293,7 @@ class Hybrid:
                 self.name,
                 data=[dense],
                 anns_field="dense",
-                param={"metric_type": "COSINE"},
+                search_params={"metric_type": "COSINE"},
                 limit=max(6, limit * 2),
                 output_fields=OUTPUT_FIELDS,
             )

@@ -103,9 +103,9 @@ class FakeMilvusClient:
             hits.append({"id": row["id"], "entity": entity})
         return [hits]
 
-    def search(self, name, data, anns_field, param, limit, output_fields):
+    def search(self, name, data, anns_field, search_params, limit, output_fields):
         self.dense_calls.append(
-            (name, data, anns_field, param, limit, output_fields)
+            (name, data, anns_field, search_params, limit, output_fields)
         )
         rows = list(self.collections[name]["rows"].values())
         hits = []
@@ -148,6 +148,100 @@ def sample_docs(prefix="版本"):
         }
         for i in range(3)
     ]
+
+
+class FakeInferenceMode:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class FakeTorch:
+    def inference_mode(self):
+        return FakeInferenceMode()
+
+
+class FakeTensor:
+    def __init__(self, values):
+        self.values = list(values)
+
+    def flatten(self):
+        return self
+
+    def tolist(self):
+        return list(self.values)
+
+
+class FakeLogits:
+    def __init__(self, scores):
+        self.logits = FakeTensor(scores)
+
+
+class FakeRerankTokenizer:
+    def __call__(self, *args, **kwargs):
+        return {}
+
+
+class FakeCrossEncoder:
+    def __call__(self, **kwargs):
+        return FakeLogits([0.1, 0.9, 0.5])
+
+
+class LazyRerankerTest(unittest.TestCase):
+    def test_encoder_defers_reranker_until_rank_and_caches_it(self):
+        from hybrid import Encoder
+
+        loads = []
+
+        def load_reranker(torch_module):
+            loads.append(torch_module)
+            return FakeRerankTokenizer(), FakeCrossEncoder()
+
+        torch_module = FakeTorch()
+        encoder = Encoder(
+            bge=(torch_module, object(), object(), object()),
+            reranker_loader=load_reranker,
+        )
+        self.assertEqual(loads, [])
+        self.assertFalse(encoder.reranker_loaded)
+
+        docs = [{"body": "a"}, {"body": "b"}, {"body": "c"}]
+        ranked = encoder.rank("问题", docs)
+        self.assertEqual([doc["body"] for doc in ranked], ["b", "c", "a"])
+        self.assertEqual(len(loads), 1)
+        self.assertTrue(encoder.reranker_loaded)
+
+        encoder.rank("问题", docs)
+        self.assertEqual(len(loads), 1)
+
+    @unittest.skipUnless(HAS_PYMILVUS, "pymilvus not installed (full profile only)")
+    def test_dense_search_never_loads_reranker_but_hybrid_search_does(self):
+        from hybrid import Encoder, Hybrid
+
+        loads = []
+
+        def load_reranker(torch_module):
+            loads.append(torch_module)
+            return FakeRerankTokenizer(), FakeCrossEncoder()
+
+        encoder = Encoder(
+            bge=(FakeTorch(), object(), object(), object()),
+            reranker_loader=load_reranker,
+        )
+        encoder.encode = lambda text: ([0.01] * 1024, {"11": 0.5})
+        client = FakeMilvusClient()
+        hybrid = Hybrid(sample_docs(), "deadbeef", encoder=encoder, client=client)
+        self.assertEqual(loads, [])
+
+        hybrid.dense_search(["查询"])
+        self.assertEqual(loads, [])
+        self.assertFalse(encoder.reranker_loaded)
+
+        hybrid.search(["查询"])
+        self.assertEqual(len(loads), 1)
+        self.assertTrue(encoder.reranker_loaded)
 
 
 class HybridLocalImportTest(unittest.TestCase):
