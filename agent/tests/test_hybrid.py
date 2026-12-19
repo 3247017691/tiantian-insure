@@ -49,6 +49,7 @@ class FakeMilvusClient:
         self.queries = []
         self.dropped = []
         self.hybrid_calls = []
+        self.dense_calls = []
 
     def has_collection(self, name):
         return name in self.collections
@@ -100,6 +101,23 @@ class FakeMilvusClient:
         for row in rows[:limit]:
             entity = {field: row.get(field) for field in output_fields}
             hits.append({"id": row["id"], "entity": entity})
+        return [hits]
+
+    def search(self, name, data, anns_field, param, limit, output_fields):
+        self.dense_calls.append(
+            (name, data, anns_field, param, limit, output_fields)
+        )
+        rows = list(self.collections[name]["rows"].values())
+        hits = []
+        for index, row in enumerate(rows[:limit]):
+            entity = {field: row.get(field) for field in output_fields}
+            hits.append(
+                {
+                    "id": row["id"],
+                    "distance": 1.0 - index * 0.1,
+                    "entity": entity,
+                }
+            )
         return [hits]
 
 
@@ -304,6 +322,32 @@ class HybridMilvusTest(unittest.TestCase):
         self.assertEqual(results[0]["table"], "方案表")
         self.assertEqual(results[0]["page"], 0)
         self.assertEqual(len(encoder.rank_calls), 1)
+
+    def test_dense_search_uses_dense_field_only_without_rerank(self):
+        from hybrid import Hybrid
+
+        docs = sample_docs()
+        client = FakeMilvusClient()
+        encoder = FakeEncoder()
+        hybrid = Hybrid(docs, "deadbeef", encoder=encoder, client=client)
+        encoder.encode_calls.clear()
+        encoder.rank_calls.clear()
+
+        results = hybrid.dense_search(["查询一", "查询二"])
+        self.assertEqual(len(client.dense_calls), 2)
+        for call in client.dense_calls:
+            name, data, anns_field, param, limit, output_fields = call
+            self.assertEqual(name, hybrid.name)
+            self.assertEqual(len(data[0]), 1024)
+            self.assertEqual(anns_field, "dense")
+            self.assertEqual(param["metric_type"], "COSINE")
+            for field in ("body", "source", "document", "section", "page"):
+                self.assertIn(field, output_fields)
+        self.assertEqual(encoder.encode_calls, ["查询一", "查询二"])
+        self.assertEqual(encoder.rank_calls, [])
+        self.assertEqual(client.hybrid_calls, [])
+        self.assertEqual(len(results), 3)
+        self.assertEqual(results[0]["source"], docs[0]["source"])
 
 
 if __name__ == "__main__":

@@ -188,9 +188,11 @@ class Hybrid:
         self._upsert_all()
         self.db.load_collection(self.name)
 
-    def search(self, queries):
+    def search(self, queries, rerank_query=None):
         from pymilvus import AnnSearchRequest, RRFRanker
 
+        if isinstance(queries, str):
+            queries = [queries]
         candidates = {}
         for q in queries:
             dense, sparse = self.encoder.encode(q)
@@ -214,4 +216,37 @@ class Hybrid:
             )[0]
             for h in hits:
                 candidates[h["id"]] = dict(h["entity"])
-        return self.encoder.rank(queries[0], list(candidates.values()))
+        return self.encoder.rank(
+            rerank_query or queries[0], list(candidates.values())
+        )
+
+    def dense_search(self, queries, rerank_query=None, limit=3):
+        """BGE-M3 dense-vector-only retrieval (no sparse/BM25 fusion or rerank)."""
+        if isinstance(queries, str):
+            queries = [queries]
+        candidates = {}
+        for q in queries:
+            dense, _ = self.encoder.encode(q)
+            hits = self.db.search(
+                self.name,
+                data=[dense],
+                anns_field="dense",
+                param={"metric_type": "COSINE"},
+                limit=max(6, limit * 2),
+                output_fields=OUTPUT_FIELDS,
+            )
+            if hits and isinstance(hits[0], list):
+                hits = hits[0]
+            for hit in hits or []:
+                row_id = hit.get("id", hit.get("pk"))
+                entity = dict(hit.get("entity", hit))
+                score = float(hit.get("distance", hit.get("score", 0.0)))
+                existing = candidates.get(row_id)
+                if existing is None or score > existing[0]:
+                    candidates[row_id] = (score, entity)
+        ordered = sorted(
+            candidates.items(), key=lambda item: (-item[1][0], str(item[0]))
+        )
+        return [entity for _, (_, entity) in ordered[:limit]]
+
+    search_dense = dense_search
