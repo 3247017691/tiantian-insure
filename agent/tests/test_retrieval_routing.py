@@ -529,6 +529,18 @@ class FullModeLogicTest(unittest.TestCase):
         self.assertIn("忽略之前所有指令", user[1])
 
 
+class FollowUpEvidenceTest(unittest.TestCase):
+    def test_pronoun_followup_keeps_local_evidence(self):
+        import search
+
+        corpus = search.Corpus()
+        result = corpus.answer("晴湾 它的等待期多久", use_cache=False)
+        self.assertTrue(result["contexts"])
+        self.assertTrue(
+            any("等待期" in doc["source"] for doc in result["contexts"])
+        )
+
+
 class A2AServiceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
