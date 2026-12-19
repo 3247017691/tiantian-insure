@@ -2,15 +2,11 @@ package cn.tiantian.insurance;
 
 import cn.tiantian.common.api.RequestHeaders;
 import cn.tiantian.common.domain.OrderView;
-import cn.tiantian.common.domain.ProductDto;
 import cn.tiantian.common.domain.QuoteRequest;
 import cn.tiantian.common.domain.QuoteResponse;
 import cn.tiantian.common.domain.VisitEvent;
 import cn.tiantian.common.error.ApiException;
 import cn.tiantian.common.error.ErrorCode;
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -21,7 +17,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -34,41 +29,19 @@ import static org.springframework.http.HttpStatus.ACCEPTED;
 @RequestMapping("/api")
 class Api {
     final Pricing pricing;
-    final Products products;
     final Orders orders;
     final JdbcTemplate db;
-    final String admin;
     final boolean sandbox;
 
     Api(
             Pricing pricing,
-            Products products,
             Orders orders,
             JdbcTemplate db,
-            @Value("${app.admin}") String admin,
             @Value("${app.sandbox}") boolean sandbox) {
         this.pricing = pricing;
-        this.products = products;
         this.orders = orders;
         this.db = db;
-        this.admin = admin;
         this.sandbox = sandbox;
-    }
-
-    @GetMapping("/products")
-    List<ProductDto> catalog() {
-        return products.selectList(new QueryWrapper<Product>().eq("enabled", true).orderByAsc("id")).stream()
-                .map(p -> new ProductDto(p.id, p.name, p.kind, p.rate, p.enabled))
-                .toList();
-    }
-
-    @PutMapping("/products")
-    void save(@RequestHeader(RequestHeaders.X_ADMIN) String key, @RequestBody ProductDto p) {
-        if (admin.isBlank()
-                || !MessageDigest.isEqual(
-                        key.getBytes(StandardCharsets.UTF_8), admin.getBytes(StandardCharsets.UTF_8)))
-            throw new ApiException(ErrorCode.FORBIDDEN);
-        pricing.save(new Product(p.id(), p.name(), p.kind(), p.rate(), p.enabled()));
     }
 
     @PostMapping("/quote")
