@@ -72,6 +72,11 @@ class RuleMcpSseTest {
             assertEquals("演示初筛通过", screen(http, messageUrl, events, 3, 55, false));
             assertEquals("转人工复核", screen(http, messageUrl, events, 4, 56, false));
             assertEquals("转人工复核", screen(http, messageUrl, events, 5, 32, true));
+            assertEquals("演示初筛通过", screen(http, messageUrl, events, 6, 18, false));
+            assertEquals("演示初筛通过", screen(http, messageUrl, events, 7, 42, false));
+            assertEquals("超出演示年龄范围", screen(http, messageUrl, events, 8, 17, false));
+            assertEquals("超出演示年龄范围", screen(http, messageUrl, events, 9, 61, false));
+            assertEquals("超出演示年龄范围", screen(http, messageUrl, events, 10, 17, true));
         } finally {
             sseResponse.body().close();
         }

@@ -13,7 +13,7 @@
 | `ANNUITY` | 储蓄年金 | `SAVINGS` | `SavingsPricingStrategy` |
 | `PENSION` | 养老年金 | `SAVINGS` | `SavingsPricingStrategy` |
 
-产品表 `underwriting_pack` 等于产品标识，供后续核保规则资产按产品加载。
+产品表 `underwriting_pack` 等于产品标识，供后续核保规则资产按产品加载；核保规则资产、各产品核保范围与核保工具契约见 [underwriting.md](underwriting.md)。
 
 ## 产品与方案
 
