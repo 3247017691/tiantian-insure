@@ -39,13 +39,15 @@ python scripts/start.py --down
 | --- | --- | --- |
 | MySQL | 23306 | 产品、投保单、访问事件、日汇总、调度库 |
 | PostgreSQL | 15432 | LangGraph 检查点和中断恢复 |
-| Redis | 26379 | 按检索模式与模型、知识库版本及问题摘要隔离的问答缓存，1 小时过期 |
-| RabbitMQ | 15672 | 映射到容器内 AMQP 5672，消费投保申请 |
+| Redis | 26379 | 下单分布式锁、产品聚合缓存与按检索模式/模型/知识库版本/问题摘要隔离的问答缓存（1 小时过期） |
+| RabbitMQ | 15672 | 映射到容器内 AMQP 5672；`tiantian.apply` 异步受理，`tiantian.close.delay` TTL + DLX 触发关单 |
 | Nacos | 18848、19848 | Spring Cloud Alibaba 服务注册发现，配置来自本项目 |
-| XXL-JOB | 18080、19999 | 调度中心和 Java 执行器，按分钟计算当天累计值 |
+| XXL-JOB | 18080、19999 | 调度中心和 Java 执行器；`aggregateVisits` 预统计 PV/UV/DAU，`compensateOrders` 兜底关单与重投 |
 | Milvus | 19530 | 全栈版使用内嵌 etcd 和本地存储 |
 
 XXL-JOB 容器通过 `host.docker.internal:19999` 回连执行器。确保本机防火墙允许 Docker 网段访问该端口，避免对公网开放。可在任务参数中传入 ISO 日期重算历史日。管理控制台仅用于隔离的本机开发，使用上游初始化账号，首次启动后请修改密码。不要把未加固的 Nacos 或演示服务部署到公网。
+
+全栈模式下单先以 Redisson 按访客与幂等请求号加锁，再由数据库联合唯一键兜底；`QUEUED` 投保单立即投递到 `tiantian.apply` 异步受理。进入 `PENDING`（含人工复核通过）时投递到 `tiantian.close.delay`，其队列级 `x-message-ttl` 取自 `app.ttl` 秒，到期经 `tiantian.close.exchange` 的 `close` 路由键进入 `tiantian.close` 条件关单，不影响已出单 `ISSUED`。延迟队列不绑定消费者；在已持久化的 RabbitMQ 数据卷上修改 `app.ttl` 会导致队列参数不一致，请清理队列或使用新的 Compose 项目名/数据卷。
 
 ## 全栈版
 

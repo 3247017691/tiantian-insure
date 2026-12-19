@@ -168,5 +168,6 @@ UNDERWRITING_REVIEW ──运营通过──► PENDING（重置支付过期窗�
 ## 配置与数据
 
 - 核保规则服务地址：本地 `app.rule.base-url=http://127.0.0.1:8184`、`app.rule.load-balanced=false`；全栈 profile 使用 `app.rule.base-url=http://tiantian-rule`、`app.rule.load-balanced=true`，通过 `spring-cloud-starter-loadbalancer` + Nacos 解析实例。
-- 支付期限 TTL：`app.ttl`（秒，默认 900）；人工复核通过时以审批时刻重新计算 `expires`。
+- 支付期限 TTL：`app.ttl`（秒，默认 900）；人工复核通过时以审批时刻重新计算 `expires`。全栈模式将 `app.ttl` 换算为毫秒作为 `tiantian.close.delay` 队列级 `x-message-ttl`，到期经死信交换机 `tiantian.close.exchange`（路由键 `close`）进入 `tiantian.close` 条件关单，仅关闭仍为 `PENDING` 且已到期的单据。
+- 并发锁与兜底：全栈模式 `LockProvider` 使用 Redisson（`app.lock.wait-ms` 默认 5000、`app.lock.lease-ms` 默认 15000），键为 `tti:lock:order:{visitor}:{idempotencyKey}`；本地模式使用 JVM 分段锁与 `${app.poll:1500}` 毫秒内存轮询。XXL-JOB `compensateOrders` 每 30 秒兜底关闭超时 `QUEUED`/`PENDING` 并重新投递 `QUEUED`；`aggregateVisits` 仍按分钟预统计日汇总（本地由 `${app.metrics.poll:5000}` 毫秒轮询替代）。
 - 表 `application_order` 新增 `snapshot_json TEXT`，`state` 列扩展为 `VARCHAR(24)` 以容纳 `UNDERWRITING_REVIEW`。已有全栈 MySQL 数据卷升级时需手动执行：`ALTER TABLE application_order MODIFY state VARCHAR(24) NOT NULL, ADD COLUMN snapshot_json TEXT`。

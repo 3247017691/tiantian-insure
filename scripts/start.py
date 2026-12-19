@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import secrets
@@ -94,6 +95,18 @@ UPDATE xxl_job.xxl_job_group SET app_name='tiantian',title='tiantian',
  address_type=1,address_list='http://host.docker.internal:19999/' WHERE id=1;
 UPDATE xxl_job.xxl_job_info SET executor_handler='aggregateVisits',job_desc='daily visits',
  schedule_conf='0 * * * * ?',trigger_status=1,trigger_next_time=UNIX_TIMESTAMP()*1000+10000 WHERE id=1;
+INSERT IGNORE INTO xxl_job.xxl_job_info
+ (id,job_group,job_desc,add_time,update_time,author,alarm_email,schedule_type,schedule_conf,
+  misfire_strategy,executor_route_strategy,executor_handler,executor_param,executor_block_strategy,
+  executor_timeout,executor_fail_retry_count,glue_type,glue_source,glue_remark,glue_updatetime,
+  child_jobid,trigger_status,trigger_last_time,trigger_next_time)
+VALUES
+ (2,1,'compensate orders',NOW(),NOW(),'tiantian','','CRON','0/30 * * * * ?',
+  'DO_NOTHING','FIRST','compensateOrders','','SERIAL_EXECUTION',
+  0,0,'BEAN','','init',NOW(),
+  '',1,0,UNIX_TIMESTAMP()*1000+10000);
+UPDATE xxl_job.xxl_job_info SET executor_handler='compensateOrders',job_desc='compensate orders',
+ schedule_conf='0/30 * * * * ?',trigger_status=1,trigger_next_time=UNIX_TIMESTAMP()*1000+10000 WHERE id=2;
 """
         )
     env.update(
@@ -151,6 +164,50 @@ def stop_all(procs):
                 pass
 
 
+def wait_for_nacos_registration(env, procs):
+    """端口监听不代表 Nacos 注册已完成，等待三服务健康实例后再交给冒烟检查。"""
+    nacos = env.get("NACOS_ADDR", "127.0.0.1:18848")
+    pending = {"tiantian-gateway": 8180, "tiantian-insurance": 8183, "tiantian-rule": 8184}
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    deadline = time.time() + 60
+    while pending and time.time() < deadline:
+        if any(p.poll() is not None for p in procs):
+            raise SystemExit("启动失败，请查看上方服务日志")
+        for service, port in list(pending.items()):
+            try:
+                with opener.open(
+                    f"http://{nacos}/nacos/v1/ns/instance/list?serviceName={service}",
+                    timeout=3,
+                ) as response:
+                    hosts = json.load(response).get("hosts", [])
+                if any(h.get("healthy") and h.get("port") == port for h in hosts):
+                    pending.pop(service)
+            except Exception:
+                pass
+        if pending:
+            time.sleep(1)
+    if pending:
+        raise SystemExit("Nacos 服务注册超时: " + ", ".join(pending))
+
+
+def wait_for_nacos_ready(env):
+    """compose --wait 只保证容器运行，Nacos 就绪前不能启动 fail-fast 的服务。"""
+    nacos = env.get("NACOS_ADDR", "127.0.0.1:18848")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        try:
+            with opener.open(
+                f"http://{nacos}/nacos/v1/console/health/readiness", timeout=3
+            ) as response:
+                if response.status == 200 and response.read().decode("utf8", "ignore").strip() == "OK":
+                    return
+        except Exception:
+            pass
+        time.sleep(1)
+    raise SystemExit("Nacos 启动就绪超时")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--full", action="store_true")
@@ -174,28 +231,6 @@ def main():
         return
     if args.evaluate and not args.full:
         parser.error("--evaluate 需要 --full")
-    if args.full or args.middleware:
-        infrastructure(env, args.full)
-    else:
-        env.update(STACK="local", SPRING_PROFILES_ACTIVE="local", APP_SANDBOX="false")
-    if args.evaluate:
-        subprocess.run(
-            [
-                sys.executable,
-                "agent/evaluate.py",
-                "--ragas",
-                "--report",
-                str(RUNTIME / "evaluation.json"),
-            ],
-            env=env,
-            check=True,
-        )
-        return
-    if not args.skip_build:
-        subprocess.run(
-            [shutil.which("mvn") or "mvn", "-B", "-f", "platform/pom.xml", "package"],
-            check=True,
-        )
     procs = []
     keepalive = None
     try:
@@ -205,6 +240,29 @@ def main():
                 ["wsl.exe", "-d", env["TT_WSL_DISTRO"], "--exec", "cat"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
+            )
+        if args.full or args.middleware:
+            infrastructure(env, args.full)
+            wait_for_nacos_ready(env)
+        else:
+            env.update(STACK="local", SPRING_PROFILES_ACTIVE="local", APP_SANDBOX="false")
+        if args.evaluate:
+            subprocess.run(
+                [
+                    sys.executable,
+                    "agent/evaluate.py",
+                    "--ragas",
+                    "--report",
+                    str(RUNTIME / "evaluation.json"),
+                ],
+                env=env,
+                check=True,
+            )
+            return
+        if not args.skip_build:
+            subprocess.run(
+                [shutil.which("mvn") or "mvn", "-B", "-f", "platform/pom.xml", "clean", "package"],
+                check=True,
             )
         for port in PORTS:
             with socket.socket() as sock:
@@ -242,6 +300,8 @@ def main():
                         break
                 except OSError:
                     time.sleep(1)
+        if env.get("SPRING_PROFILES_ACTIVE") == "full":
+            wait_for_nacos_registration(env, procs)
         print("已就绪 http://127.0.0.1:8180/ ，按 Ctrl+C 停止应用", flush=True)
         if args.verify:
             subprocess.run(

@@ -12,7 +12,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(properties = {"app.poll=3600000"})
+@SpringBootTest(properties = {"app.poll=3600000", "app.ttl=900"})
 class FlowTest {
     @Autowired Pricing pricing;
     @Autowired Orders orders;
@@ -80,7 +80,7 @@ class FlowTest {
         orders.accept(order.id());
         db.update("UPDATE application_order SET expires=0 WHERE id=?", order.id());
         assertFalse(orders.confirm(order.id(), order.premium()));
-        orders.dispatch();
+        orders.compensate();
         assertEquals("CLOSED", orders.get(order.id(), visitor).state());
     }
 }

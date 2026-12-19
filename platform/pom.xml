@@ -18,6 +18,7 @@
     <spring-cloud-alibaba.version>2023.0.3.4</spring-cloud-alibaba.version>
     <spring-ai.version>1.0.0</spring-ai.version>
     <urule.version>2.1.7</urule.version>
+    <redisson.version>3.41.0</redisson.version>
   </properties>
   <dependencyManagement>
     <dependencies>
@@ -48,6 +49,11 @@
         <artifactId>urule-core</artifactId>
         <version>${urule.version}</version>
         <exclusions><exclusion><groupId>*</groupId><artifactId>*</artifactId></exclusion></exclusions>
+      </dependency>
+      <dependency>
+        <groupId>org.redisson</groupId>
+        <artifactId>redisson</artifactId>
+        <version>${redisson.version}</version>
       </dependency>
       <dependency>
         <groupId>com.baomidou</groupId>

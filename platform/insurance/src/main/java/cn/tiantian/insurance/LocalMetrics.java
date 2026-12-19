@@ -8,7 +8,7 @@ import org.springframework.stereotype.Component;
 @Component
 @Profile("!full")
 record LocalMetrics(Metrics metrics) {
-    @Scheduled(fixedDelay = 5000)
+    @Scheduled(fixedDelayString = "${app.metrics.poll:5000}")
     public void refresh() {
         metrics.calculate(LocalDate.now());
     }
