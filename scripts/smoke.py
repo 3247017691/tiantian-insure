@@ -54,14 +54,100 @@ def check():
         def chat(text):
             return api.post("chat", json={"text": text}).raise_for_status().json()
 
-        assert api.post("quote", json=order).raise_for_status().json()["premium"] == 360
-        assert api.post("quote", json=dict(order, age=61)).status_code == 400
-        assert (
-            api.post("quote", json=dict(order, product="tide", amount=10000)).json()[
-                "maturity"
-            ]
-            > 50000
+        products = api.get("products").raise_for_status().json()
+        assert len(products) == 6
+        assert {p["kind"] for p in products} == {
+            "HEALTH",
+            "CRITICAL_ILLNESS",
+            "LIFE",
+            "ACCIDENT",
+            "ANNUITY",
+            "PENSION",
+        }
+        assert all(p["planCount"] >= 2 for p in products)
+        harbor = api.get("products/harbor").raise_for_status().json()
+        assert len(harbor["plans"]) == 2
+        assert len(harbor["plans"][0]["coverages"]) >= 2
+        assert {f["dimension"] for f in harbor["plans"][0]["factors"]} == {
+            "AGE_BAND",
+            "GENDER",
+            "OCCUPATION_CLASS",
+            "SOCIAL_INSURANCE",
+            "COVERAGE_PERIOD",
+            "PAYMENT_PERIOD",
+        }
+
+        legacy_quote = api.post("quote", json=order).raise_for_status().json()
+        assert legacy_quote["premium"] == 360
+        assert legacy_quote["name"] == "晴湾住院医疗险"
+        assert legacy_quote["planId"] == "harbor-basic"
+        assert legacy_quote["strategy"] == "PROTECTION"
+        assert len(legacy_quote["factors"]) == 6
+        assert len(legacy_quote["coverages"]) == 2
+        assert legacy_quote["totalFactor"] == 1.2
+        rich_quote = api.post(
+            "quote",
+            json={
+                "product": "harbor",
+                "planId": "harbor-basic",
+                "age": 28,
+                "gender": "FEMALE",
+                "occupationClass": 2,
+                "socialInsurance": False,
+                "coveragePeriod": 1,
+                "paymentPeriod": 1,
+                "amount": 300000,
+            },
+        ).raise_for_status().json()
+        assert rich_quote["premium"] == 470.25
+        assert rich_quote["totalFactor"] == 1.5675
+        assert rich_quote["coverages"][0]["benefitAmount"] == 240000
+        bad_age = api.post("quote", json=dict(order, age=61))
+        assert bad_age.status_code == 400 and bad_age.json()["message"]
+        bad_combo = api.post(
+            "quote",
+            json={
+                "product": "peak",
+                "planId": "peak-basic",
+                "age": 30,
+                "coveragePeriod": 10,
+                "paymentPeriod": 30,
+                "amount": 100000,
+            },
         )
+        assert bad_combo.status_code == 400 and "期间" in bad_combo.json()["message"]
+        savings = api.post(
+            "quote", json=dict(order, product="tide", amount=10000)
+        ).raise_for_status().json()
+        assert savings["premium"] == 10000
+        assert savings["maturity"] == 52765.68
+        assert len(savings["benefitSchedule"]) == 5
+        assert savings["benefitSchedule"][-1]["accumulatedValue"] == 52765.68
+
+        # 未授权运营接口必须 403；配置 ADMIN_TOKEN 时验证改价后缓存联动失效。
+        assert (
+            api.put("admin/plans/harbor-basic/rate", json={"rate": 0.0020}).status_code
+            == 403
+        )
+        admin_token = os.getenv("ADMIN_TOKEN")
+        if admin_token:
+            admin = {"X-Admin": admin_token}
+            updated = api.put(
+                "admin/plans/harbor-basic/rate",
+                json={"rate": 0.0020},
+                headers=admin,
+            )
+            assert updated.status_code == 200, updated.text
+            assert api.get("products/harbor").json()["plans"][0]["rate"] == 0.002
+            repriced = api.post("quote", json=order).raise_for_status().json()
+            assert repriced["premium"] == 720
+            restored = api.put(
+                "admin/plans/harbor-basic/rate",
+                json={"rate": 0.0010},
+                headers=admin,
+            )
+            assert restored.status_code == 200, restored.text
+            assert api.post("quote", json=order).raise_for_status().json()["premium"] == 360
         before = {
             r["day_key"]: r["pv"] for r in api.get("metrics").raise_for_status().json()
         }

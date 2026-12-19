@@ -135,8 +135,10 @@ async def policy(s: State):
 
 async def recommend(s: State):
     kind = (
-        "SAVING"
-        if re.search("储蓄|理财|存钱", s["text"])
+        "PENSION"
+        if re.search("养老|退休", s["text"])
+        else "ANNUITY"
+        if re.search("储蓄|理财|存钱|年金", s["text"])
         else "LIFE"
         if "寿" in s["text"]
         else "HEALTH"
