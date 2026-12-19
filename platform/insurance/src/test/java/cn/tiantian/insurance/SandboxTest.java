@@ -35,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.*;
         properties = {
             "app.sandbox=true",
             "app.poll=3600000",
+            "app.ttl=900",
             "app.admin=test-admin-token",
             "spring.datasource.url=jdbc:h2:mem:payment;MODE=MySQL;DATABASE_TO_LOWER=TRUE"
         })

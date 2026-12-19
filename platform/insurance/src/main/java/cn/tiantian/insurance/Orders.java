@@ -17,15 +17,17 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 @Service
 class Orders {
+    private static final Logger log = LoggerFactory.getLogger(Orders.class);
     static final Set<String> STATES = Set.of("QUEUED", "PENDING", "UNDERWRITING_REVIEW", "ISSUED", "CLOSED");
 
     private record StoredOrder(
@@ -120,23 +122,30 @@ class Orders {
                 }
                 return view(existing);
             }
+            if ("QUEUED".equals(state)) dispatchOrder(id);
             return new OrderView(id, quote.name(), state, quote.premium(), now + ttl, null, snapshot);
         }
     }
 
-    // 未受理的记录同时作为发件箱，投递失败可重试，消费者使用状态条件去重。
-    @Scheduled(fixedDelayString = "${app.poll:1500}")
-    void dispatch() {
+    // 未受理的记录同时作为发件箱，本地轮询与 XXL-JOB 兜底扫描都调用这里；消费者用状态条件去重。
+    void compensate() {
         long now = System.currentTimeMillis();
-        db.update("UPDATE application_order SET state='CLOSED' WHERE state IN ('QUEUED','PENDING') AND expires<=?", now);
-        for (String id : db.queryForList("SELECT id FROM application_order WHERE state='QUEUED' ORDER BY created LIMIT 100", String.class)) {
-            dispatcher.dispatch(id);
+        db.update("UPDATE application_order SET state='CLOSED' "
+                + "WHERE state IN ('QUEUED','PENDING') AND expires<=?", now);
+        for (String id : db.queryForList(
+                "SELECT id FROM application_order WHERE state='QUEUED' ORDER BY created LIMIT 100", String.class)) {
+            try {
+                dispatcher.dispatch(id);
+            } catch (RuntimeException failure) {
+                log.warn("重新投递待受理投保单失败，等待下次补偿扫描: order={}", id, failure);
+            }
         }
     }
 
     void accept(String id) {
-        db.update("UPDATE application_order SET state='PENDING' WHERE id=? AND state='QUEUED' AND expires>?",
-                id, System.currentTimeMillis());
+        int changed = db.update("UPDATE application_order SET state='PENDING' "
+                + "WHERE id=? AND state='QUEUED' AND expires>?", id, System.currentTimeMillis());
+        if (changed == 1) scheduleClose(id);
     }
 
     OrderView approve(String id) {
@@ -146,7 +155,34 @@ class Orders {
             WHERE id=? AND state='UNDERWRITING_REVIEW'
             """, now + ttl, id);
         if (changed == 0) throw transitionConflict(id, "仅待人工核保的投保单可审核通过");
+        scheduleClose(id);
         return getById(id);
+    }
+
+    /** 延迟关单消息消费端使用：仅关闭仍处于 PENDING 且已到期的投保单，不覆盖 ISSUED。 */
+    boolean closeIfPending(String id) {
+        return db.update("""
+            UPDATE application_order SET state='CLOSED'
+            WHERE id=? AND state='PENDING' AND expires<=?
+            """, id, System.currentTimeMillis()) == 1;
+    }
+
+    private void dispatchOrder(String id) {
+        try {
+            dispatcher.dispatch(id);
+        } catch (RuntimeException failure) {
+            // 消息投递失败时记录保持 QUEUED，由本地轮询/XXL-JOB 补偿扫描重试。
+            log.warn("投保单投递失败，将由补偿扫描重试: order={}", id, failure);
+        }
+    }
+
+    private void scheduleClose(String id) {
+        try {
+            dispatcher.scheduleClose(id);
+        } catch (RuntimeException failure) {
+            // 消息投递失败时由 XXL-JOB/本地轮询补偿扫描在到期后关单。
+            log.warn("延迟关单消息投递失败，将由补偿扫描兜底: order={}", id, failure);
+        }
     }
 
     OrderView reject(String id) {

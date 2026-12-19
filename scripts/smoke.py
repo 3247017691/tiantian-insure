@@ -3,6 +3,7 @@
 import sys
 import os
 import time
+from datetime import date
 from uuid import uuid4
 import httpx
 
@@ -148,11 +149,13 @@ def check():
             )
             assert restored.status_code == 200, restored.text
             assert api.post("quote", json=order).raise_for_status().json()["premium"] == 360
+        today = date.today().isoformat()
         before = {
-            r["day_key"]: r["pv"] for r in api.get("metrics").raise_for_status().json()
-        }
+            r["day_key"]: r for r in api.get("metrics").raise_for_status().json()
+        }.get(today, {"pv": 0, "uv": 0, "dau": 0})
         event = {"id": str(uuid4()), "member": True, "page": "home"}
         for _ in range(2):
+            # 同一事件 ID 重复上报必须幂等去重。
             api.post("events", json=event).raise_for_status()
         created = api.post("orders", json=order, headers=key).raise_for_status().json()
         assert api.post("orders", json=order, headers=key).json()["id"] == created["id"]
@@ -357,16 +360,78 @@ def check():
                 "knowledge",
             }
         for _ in range(90):
-            if any(
-                row["pv"] > before.get(row["day_key"], 0)
-                and row["uv"] > 0
-                and row["dau"] > 0
-                for row in api.get("metrics").json()
+            row = next(
+                (
+                    r
+                    for r in api.get("metrics").json()
+                    if r["day_key"] == today
+                ),
+                None,
+            )
+            if (
+                row
+                and row["pv"] == before["pv"] + 1
+                and row["uv"] == before["uv"] + 1
+                and row["dau"] == before["dau"] + 1
             ):
                 break
             time.sleep(1)
         else:
-            raise AssertionError("日汇总无数据")
+            raise AssertionError("日汇总无数据或重复访问事件未按事件 ID 去重")
+
+        # 短 TTL 中间件验证：PENDING 到期经 TTL/DLX 转 CLOSED，且不影响已出单保单。
+        ttl_env = os.getenv("APP_TTL", "")
+        if ttl_env.isdigit() and int(ttl_env) <= 10:
+            ttl = int(ttl_env)
+            expiring_visitor = {"X-Visitor": str(uuid4())}
+            expiring = api.post(
+                "orders",
+                json=order,
+                headers={**expiring_visitor, "Idempotency-Key": str(uuid4())},
+            ).raise_for_status().json()
+            expiring_id = expiring["id"]
+            deadline = time.time() + 60
+            while time.time() < deadline:
+                state = next(
+                    (
+                        r["state"]
+                        for r in api.get("orders", headers=expiring_visitor).json()
+                        if r["id"] == expiring_id
+                    ),
+                    None,
+                )
+                if state == "PENDING":
+                    break
+                time.sleep(0.5)
+            else:
+                raise AssertionError("延迟关单验证单据未进入 PENDING")
+            deadline = time.time() + ttl + 30
+            while time.time() < deadline:
+                state = next(
+                    (
+                        r["state"]
+                        for r in api.get("orders", headers=expiring_visitor).json()
+                        if r["id"] == expiring_id
+                    ),
+                    None,
+                )
+                if state == "CLOSED":
+                    break
+                time.sleep(0.5)
+            else:
+                raise AssertionError("延迟关单消息未在支付期限后关闭 PENDING 单据")
+            assert (
+                api.post(
+                    "orders/" + expiring_id + "/simulate", headers=expiring_visitor
+                ).status_code
+                == 409
+            )
+            if not api.get("mode").json()["sandbox"]:
+                issued = next(
+                    r for r in api.get("orders").json() if r["id"] == created["id"]
+                )
+                assert issued["state"] == "ISSUED"
+            print("延迟关单验证通过：PENDING 到期转 CLOSED，已出单保单保持 ISSUED")
     if os.getenv("SPRING_PROFILES_ACTIVE") == "full":
         verify_services(user["X-Visitor"])
     print("联调检查完成")
