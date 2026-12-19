@@ -191,8 +191,25 @@ class GatewayRoutingTest {
                 .expectStatus().isOk()
                 .expectBody(String.class).returnResult().getResponseBody();
         assertNotNull(script);
-        assertTrue(script.startsWith("'use strict'"), script.substring(0, Math.min(80, script.length())));
-        http.get().uri("/style.css").exchange().expectStatus().isOk();
+        assertTrue(script.contains("./js/main.js"), script);
+        for (String asset : List.of(
+                "/style.css",
+                "/bay.svg",
+                "/js/main.js",
+                "/js/ui.js",
+                "/js/engine/offline.js",
+                "/js/engine/catalog-data.js",
+                "/js/engine/pricing.js",
+                "/js/views/quote.js",
+                "/js/views/advisor.js",
+                "/js/views/orders.js",
+                "/js/views/admin.js",
+                "/js/views/report.js",
+                "/data/evaluation.json",
+                "/data/knowledge.json",
+                "/data/benchmarks.json")) {
+            http.get().uri(asset).exchange().expectStatus().isOk();
+        }
     }
 
     @Test

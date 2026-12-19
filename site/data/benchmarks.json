@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "generated_at": null,
+  "benchmarks": [],
+  "note": "性能基准数据由后续票据写入（同步 vs 异步投保、实时聚合 vs 预统计、FAQ 缓存命中对比）。"
+}
