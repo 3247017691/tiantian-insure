@@ -101,7 +101,7 @@ def generate_sidecar(pdf_path):
             texts = getattr(result, "txts", None) or []
             pages.append((number, "\n".join(str(text).strip() for text in texts if str(text).strip())))
     sidecar = sidecar_for(pdf_path)
-    sidecar.write_text(format_sidecar(pages), encoding="utf-8")
+    sidecar.write_text(format_sidecar(pages), encoding="utf-8", newline="\n")
     return sidecar
 
 

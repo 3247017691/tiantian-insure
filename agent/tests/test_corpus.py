@@ -1,5 +1,6 @@
 """Multi-document corpus and docs/catalog.md consistency tests (local deps only)."""
 
+import json
 import re
 import sys
 import unittest
@@ -25,6 +26,16 @@ JAVA_SEED = (
     / "tiantian"
     / "insurance"
     / "CatalogSeedData.java"
+)
+UNDERWRITING_SCOPES = (
+    ROOT
+    / "platform"
+    / "rule"
+    / "src"
+    / "main"
+    / "resources"
+    / "rules"
+    / "underwriting-scopes.json"
 )
 
 PRODUCTS = {
@@ -329,30 +340,39 @@ class CorpusDocumentTest(unittest.TestCase):
 
     def test_underwriting_manual_scope_and_disease_lists(self):
         manual = (KNOWLEDGE / "underwriting-manual.md").read_text(encoding="utf-8")
+        scopes = {
+            scope["productId"]: scope
+            for scope in json.loads(UNDERWRITING_SCOPES.read_text(encoding="utf-8"))
+        }
         rows = parse_named_table(
-            manual, "## 产品核保范围表", "职业等级上限（基础版 / 尊享版）"
+            manual, "## 产品核保范围表", "高龄复核阈值 reviewAge"
         )
-        scope = {unquote(r[0]): r for r in rows}
-        for product, (name, _) in PRODUCTS.items():
-            self.assertIn(product, scope)
-            row = scope[product]
+        scope_rows = {unquote(r[0]): r for r in rows}
+        self.assertEqual(set(scope_rows), set(PRODUCTS))
+        for product, (name, doc_name) in PRODUCTS.items():
+            expected = scopes[product]
+            self.assertEqual(expected["productId"], product)
+            row = scope_rows[product]
             self.assertEqual(row[1], name)
-            plan_list = [
-                plan for (prod, _), plan in self.plans.items() if prod == product
-            ]
-            self.assertEqual(row[3], f"{plan_list[0]['age_min']}–{plan_list[0]['age_max']}")
-            self.assertEqual(row[4], f"{plan_list[0]['occ_max']} / {plan_list[1]['occ_max']}")
-            self.assertEqual(
-                row[5], f"{plan_list[0]['high_risk_cap']} / {plan_list[1]['high_risk_cap']}"
+            self.assertEqual(row[3], f"{expected['ageMin']}–{expected['ageMax']}")
+            self.assertEqual(row[4], str(expected["reviewAge"]))
+            self.assertEqual(row[5], str(expected["occupationMax"]))
+            doc_text = (KNOWLEDGE / doc_name).read_text(encoding="utf-8")
+            self.assertIn(f"reviewAge` 为 {expected['reviewAge']} 岁", doc_text)
+            self.assertIn(
+                f"occupationMax` 为 {expected['occupationMax']} 类", doc_text
             )
         disease_rows = parse_named_table(manual, "## 产品禁忌疾病清单", "禁忌疾病")
         diseases = {unquote(r[0]): r[2] for r in disease_rows}
-        for product in PRODUCTS:
-            self.assertIn(product, diseases)
+        self.assertEqual(set(diseases), set(PRODUCTS))
+        for product, (_, doc_name) in PRODUCTS.items():
+            expected_items = scopes[product]["tabooDiseases"]
+            self.assertGreaterEqual(len(expected_items), 5, product)
+            self.assertLessEqual(len(expected_items), 7, product)
             items = [item.strip() for item in diseases[product].split("、") if item.strip()]
-            self.assertGreaterEqual(len(items), 5, product)
-            self.assertLessEqual(len(items), 7, product)
-            self.assertIn("乙肝", items)
+            self.assertEqual(items, expected_items, product)
+            doc_text = (KNOWLEDGE / doc_name).read_text(encoding="utf-8")
+            self.assertIn("、".join(expected_items), doc_text)
         for code in ("APPROVED", "MANUAL_REVIEW", "DECLINED"):
             self.assertIn(code, manual)
         self.assertIn("underwriting", manual.lower())
