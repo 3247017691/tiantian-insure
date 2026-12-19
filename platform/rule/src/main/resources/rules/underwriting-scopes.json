@@ -1,0 +1,92 @@
+[
+  {
+    "productId": "harbor",
+    "ageMin": 18,
+    "ageMax": 60,
+    "reviewAge": 50,
+    "occupationMax": 3,
+    "tabooDiseases": [
+      "乙肝",
+      "肝硬化",
+      "恶性肿瘤",
+      "慢性肾功能衰竭",
+      "脑卒中",
+      "冠心病"
+    ]
+  },
+  {
+    "productId": "peak",
+    "ageMin": 18,
+    "ageMax": 55,
+    "reviewAge": 46,
+    "occupationMax": 3,
+    "tabooDiseases": [
+      "恶性肿瘤",
+      "严重心肌梗死",
+      "脑卒中",
+      "终末期肾病",
+      "重型再生障碍性贫血",
+      "渐冻症"
+    ]
+  },
+  {
+    "productId": "grove",
+    "ageMin": 18,
+    "ageMax": 60,
+    "reviewAge": 50,
+    "occupationMax": 3,
+    "tabooDiseases": [
+      "恶性肿瘤",
+      "尿毒症",
+      "肝硬化",
+      "严重心力衰竭",
+      "脑卒中",
+      "渐冻症"
+    ]
+  },
+  {
+    "productId": "breeze",
+    "ageMin": 18,
+    "ageMax": 60,
+    "reviewAge": 50,
+    "occupationMax": 3,
+    "tabooDiseases": [
+      "癫痫",
+      "严重心脏病",
+      "恶性肿瘤",
+      "精神分裂症",
+      "帕金森病",
+      "尿毒症"
+    ]
+  },
+  {
+    "productId": "tide",
+    "ageMin": 18,
+    "ageMax": 60,
+    "reviewAge": 56,
+    "occupationMax": 4,
+    "tabooDiseases": [
+      "恶性肿瘤",
+      "严重心力衰竭",
+      "肝硬化",
+      "尿毒症",
+      "脑卒中",
+      "重症肌无力"
+    ]
+  },
+  {
+    "productId": "pine",
+    "ageMin": 18,
+    "ageMax": 55,
+    "reviewAge": 46,
+    "occupationMax": 3,
+    "tabooDiseases": [
+      "恶性肿瘤",
+      "脑卒中",
+      "帕金森病",
+      "阿尔茨海默病",
+      "严重心力衰竭",
+      "尿毒症"
+    ]
+  }
+]

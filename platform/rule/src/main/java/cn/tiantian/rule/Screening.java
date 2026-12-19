@@ -1,25 +1,28 @@
 package cn.tiantian.rule;
 
-import com.bstek.urule.model.library.Datatype;
-import com.bstek.urule.model.rule.Op;
-import com.bstek.urule.runtime.assertor.AssertorEvaluator;
+import java.util.Map;
 import org.springframework.ai.tool.annotation.Tool;
+import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
 
+/** 旧版演示初筛工具，判定逻辑由声明式 URule 规则资产 screen.rs.xml 执行。 */
 @Component
 public class Screening {
-    private final AssertorEvaluator rules;
+    private final RuleEngine engine;
 
-    Screening(AssertorEvaluator rules) {
-        this.rules = rules;
+    Screening(RuleEngine engine) {
+        this.engine = engine;
     }
 
     @Tool(description = "使用虚构年龄和住院标记进行演示初筛，返回初筛结果")
-    public String screen(int age, boolean admitted) {
-        if (age < 18 || age > 60) return "超出演示年龄范围";
-        if (rules.evaluate(age, 55, Datatype.Integer, Op.GreaterThen)
-                || rules.evaluate(admitted, true, Datatype.Boolean, Op.Equals))
-            return "转人工复核";
-        return "演示初筛通过";
+    public String screen(
+            @ToolParam(description = "虚构年龄") int age,
+            @ToolParam(description = "是否住过院") boolean admitted) {
+        RuleEngine.Outcome outcome = engine.evaluate(
+                RuleEngine.SCREEN_ASSET, Map.of("age", age, "admitted", admitted));
+        if (outcome.decision() == null || outcome.decision().isBlank()) {
+            throw new IllegalStateException("演示初筛规则未给出结论");
+        }
+        return outcome.decision();
     }
 }

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rule-set>
+  <import-variable-library path="classpath:rules/underwriting.vl.xml"/>
+  <rule name="演示年龄超出范围" salience="100" enabled="true" loop="false" activation-group="screen">
+    <if>
+      <or>
+        <atom op="LessThen">
+          <left type="variable" var="age" var-label="年龄" var-category="Applicant" datatype="Integer"/>
+          <value type="Input" content="18" datatype="Integer"/>
+        </atom>
+        <atom op="GreaterThen">
+          <left type="variable" var="age" var-label="年龄" var-category="Applicant" datatype="Integer"/>
+          <value type="Input" content="60" datatype="Integer"/>
+        </atom>
+      </or>
+    </if>
+    <then>
+      <var-assign var="decision" var-label="核保结论" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="超出演示年龄范围" datatype="String"/>
+      </var-assign>
+    </then>
+  </rule>
+  <rule name="演示初筛转人工复核" salience="90" enabled="true" loop="false" activation-group="screen">
+    <if>
+      <or>
+        <atom op="GreaterThen">
+          <left type="variable" var="age" var-label="年龄" var-category="Applicant" datatype="Integer"/>
+          <value type="Input" content="55" datatype="Integer"/>
+        </atom>
+        <atom op="Equals">
+          <left type="variable" var="admitted" var-label="既往住院史" var-category="Applicant" datatype="Boolean"/>
+          <value type="Input" content="true" datatype="Boolean"/>
+        </atom>
+      </or>
+    </if>
+    <then>
+      <var-assign var="decision" var-label="核保结论" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="转人工复核" datatype="String"/>
+      </var-assign>
+    </then>
+  </rule>
+  <rule name="演示初筛通过" salience="10" enabled="true" loop="false" activation-group="screen">
+    <if>
+      <atom op="Null">
+        <left type="variable" var="decision" var-label="核保结论" var-category="Applicant" datatype="String"/>
+      </atom>
+    </if>
+    <then>
+      <var-assign var="decision" var-label="核保结论" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="演示初筛通过" datatype="String"/>
+      </var-assign>
+    </then>
+  </rule>
+</rule-set>
