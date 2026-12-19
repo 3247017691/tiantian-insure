@@ -9,38 +9,14 @@ from pathlib import Path
 
 from rank_bm25 import BM25Okapi
 
+from chunking import corpus_version, load_corpus
+
 SOURCE = Path(__file__).parent / "knowledge"
 FULL = os.getenv("STACK") == "full"
 
 
 def chunks(folder=SOURCE):
-    for file in sorted(folder.iterdir()):
-        if file.suffix.lower() == ".pdf":
-            import pymupdf
-            from rapidocr import RapidOCR
-
-            ocr = RapidOCR()
-            with pymupdf.open(file) as pdf:
-                pages = []
-                for page in pdf:
-                    text = page.get_text().strip()
-                    if len(text) < 30:
-                        image = page.get_pixmap(matrix=pymupdf.Matrix(2, 2)).tobytes(
-                            "png"
-                        )
-                        text = "\n".join(ocr(image).txts or [])
-                    pages.append(text)
-        elif file.suffix.lower() in {".md", ".txt"}:
-            pages = re.split(r"(?m)^# ", file.read_text(encoding="utf-8"))
-        else:
-            continue
-        for number, page in enumerate(pages, 1):
-            if not page.strip():
-                continue
-            for start in range(0, len(page), 420):
-                text = page[start : start + 480].strip()
-                if text:
-                    yield {"source": f"{file.name}#{number}.{start}", "body": text}
+    yield from load_corpus(folder)
 
 
 def tokens(text):
@@ -86,7 +62,7 @@ def rewrites(question):
 class Corpus:
     def __init__(self):
         self.docs = list(chunks())
-        self.version = hashlib.sha256(json.dumps(self.docs).encode()).hexdigest()[:16]
+        self.version = corpus_version(self.docs)
         self.index = BM25Okapi([tokens(d["body"]) for d in self.docs])
         self.cache = None
         if FULL or os.getenv("TT_REDIS") == "1":
