@@ -2,6 +2,7 @@ package cn.tiantian.insurance;
 
 import cn.tiantian.common.domain.QuoteRequest;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.security.GeneralSecurityException;
@@ -14,6 +15,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -32,13 +34,17 @@ import static org.junit.jupiter.api.Assertions.*;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
             "app.sandbox=true",
+            "app.poll=3600000",
+            "app.admin=test-admin-token",
             "spring.datasource.url=jdbc:h2:mem:payment;MODE=MySQL;DATABASE_TO_LOWER=TRUE"
         })
 class SandboxTest {
     private static final String APP = "test-app";
     private static final String SELLER = "test-merchant";
+    private static final String ADMIN = "test-admin-token";
     private static final KeyPair merchant = generate();
     private static final KeyPair gateway = generate();
+    private static final RuleStub RULES = RuleStub.start();
 
     // 两端独立生成密钥。测试不把密钥写入文件，也不向外部网关发送请求。
     private static KeyPair generate() {
@@ -58,6 +64,12 @@ class SandboxTest {
         props.add("ALIPAY_NOTIFY_URL", () -> "https://example.invalid/api/alipay/notify");
         props.add("ALIPAY_PRIVATE_KEY", () -> Base64.getEncoder().encodeToString(merchant.getPrivate().getEncoded()));
         props.add("ALIPAY_PUBLIC_KEY", () -> Base64.getEncoder().encodeToString(gateway.getPublic().getEncoded()));
+        props.add("app.rule.base-url", RULES::baseUrl);
+    }
+
+    @AfterAll
+    static void stopRules() {
+        RULES.close();
     }
 
     @Autowired Orders orders;
@@ -149,5 +161,77 @@ class SandboxTest {
         assertNotNull(policy);
         assertEquals("success", callback(fields, false));
         assertEquals(policy, orders.get(id, visitor).policy());
+    }
+
+    @Test
+    void sandboxBlocksManualReviewOrderAndIssuesOnceAfterAdminApproval() throws Exception {
+        UUID reviewVisitor = UUID.randomUUID();
+        String underwriting = RULES.manualReview(reviewVisitor.toString(), "harbor", 28, 1);
+        Map<String, Object> body = Map.of(
+                "product", "harbor",
+                "age", 28,
+                "amount", 300000,
+                "underwritingId", underwriting);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
+        headers.set("X-Visitor", reviewVisitor.toString());
+        headers.set("Idempotency-Key", UUID.randomUUID().toString());
+        var created = http.exchange("/api/orders", org.springframework.http.HttpMethod.POST,
+                new HttpEntity<>(body, headers), com.fasterxml.jackson.databind.JsonNode.class);
+        assertEquals(HttpStatus.ACCEPTED, created.getStatusCode(), String.valueOf(created.getBody()));
+        String id = created.getBody().get("id").asText();
+        assertEquals("UNDERWRITING_REVIEW", created.getBody().get("state").asText());
+        assertEquals("MANUAL_REVIEW",
+                created.getBody().get("snapshot").get("underwriting").get("decision").asText());
+
+        HttpHeaders visitorHeaders = new HttpHeaders();
+        visitorHeaders.set("X-Visitor", reviewVisitor.toString());
+        var visitorRequest = new HttpEntity<>(visitorHeaders);
+        assertEquals(HttpStatus.CONFLICT,
+                http.postForEntity("/api/orders/" + id + "/sandbox", visitorRequest, String.class).getStatusCode());
+        assertEquals(HttpStatus.FORBIDDEN,
+                http.postForEntity("/api/orders/" + id + "/simulate", visitorRequest, String.class).getStatusCode());
+        assertEquals("UNDERWRITING_REVIEW", orders.get(id, reviewVisitor).state());
+
+        HttpHeaders adminHeaders = new HttpHeaders();
+        adminHeaders.set("X-Admin", ADMIN);
+        var approved = http.postForEntity("/api/admin/orders/" + id + "/approve",
+                new HttpEntity<>(adminHeaders), com.fasterxml.jackson.databind.JsonNode.class);
+        assertEquals(HttpStatus.OK, approved.getStatusCode(), String.valueOf(approved.getBody()));
+        assertEquals("PENDING", approved.getBody().get("state").asText());
+        assertTrue(approved.getBody().get("expires").asLong() > System.currentTimeMillis() + 800_000);
+
+        var sandbox = http.postForEntity("/api/orders/" + id + "/sandbox", visitorRequest, String.class);
+        assertEquals(HttpStatus.OK, sandbox.getStatusCode(), sandbox.getBody());
+        var url = URI.create(json.readTree(sandbox.getBody()).get("url").asText());
+        Map<String, String> query = new HashMap<>();
+        for (String pair : url.getRawQuery().split("&")) {
+            String[] parts = pair.split("=", 2);
+            query.put(parts[0], URLDecoder.decode(parts[1], UTF_8));
+        }
+        assertEquals("RSA2", query.get("sign_type"));
+        var biz = json.readTree(query.get("biz_content"));
+        assertEquals(id, biz.get("out_trade_no").asText());
+        assertEquals("360.00", biz.get("total_amount").asText());
+        assertEquals("PENDING", orders.get(id, reviewVisitor).state());
+
+        var fields = Map.of(
+                "app_id", APP,
+                "seller_id", SELLER,
+                "trade_no", "review-trade",
+                "out_trade_no", id,
+                "total_amount", "360.00",
+                "trade_status", "TRADE_SUCCESS");
+        assertEquals("success", callback(fields, false));
+        assertEquals("success", callback(fields, false));
+        var paid = orders.get(id, reviewVisitor);
+        assertEquals("ISSUED", paid.state());
+        String policy = paid.policy();
+        assertNotNull(policy);
+        assertEquals("TT-" + id, policy);
+        assertNotNull(paid.snapshot());
+        assertEquals(underwriting, paid.snapshot().underwriting().underwritingId());
+        assertEquals("MANUAL_REVIEW", paid.snapshot().underwriting().decision());
+        assertEquals(0, new BigDecimal("360.00").compareTo(paid.snapshot().premium()));
     }
 }

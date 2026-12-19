@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -30,16 +31,19 @@ import static org.springframework.http.HttpStatus.ACCEPTED;
 class Api {
     final Pricing pricing;
     final Orders orders;
+    final AdminGuard adminGuard;
     final JdbcTemplate db;
     final boolean sandbox;
 
     Api(
             Pricing pricing,
             Orders orders,
+            AdminGuard adminGuard,
             JdbcTemplate db,
             @Value("${app.sandbox}") boolean sandbox) {
         this.pricing = pricing;
         this.orders = orders;
+        this.adminGuard = adminGuard;
         this.db = db;
         this.sandbox = sandbox;
     }
@@ -69,6 +73,30 @@ class Api {
         var order = orders.get(id, visitor);
         if (!orders.confirm(id, order.premium())) throw new ApiException(ErrorCode.CONFLICT);
         return orders.get(id, visitor);
+    }
+
+    @GetMapping("/admin/orders")
+    List<OrderView> adminOrders(
+            @RequestHeader(value = RequestHeaders.X_ADMIN, required = false) String admin,
+            @RequestParam(value = "state", required = false) String state) {
+        adminGuard.require(admin);
+        return orders.listByState(state);
+    }
+
+    @PostMapping("/admin/orders/{id}/approve")
+    OrderView approveOrder(
+            @RequestHeader(value = RequestHeaders.X_ADMIN, required = false) String admin,
+            @PathVariable String id) {
+        adminGuard.require(admin);
+        return orders.approve(id);
+    }
+
+    @PostMapping("/admin/orders/{id}/reject")
+    OrderView rejectOrder(
+            @RequestHeader(value = RequestHeaders.X_ADMIN, required = false) String admin,
+            @PathVariable String id) {
+        adminGuard.require(admin);
+        return orders.reject(id);
     }
 
     @GetMapping("/mode")

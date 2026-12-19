@@ -25,8 +25,9 @@ CREATE TABLE IF NOT EXISTS plan_factor (
 CREATE TABLE IF NOT EXISTS application_order (
   id VARCHAR(36) PRIMARY KEY, visitor VARCHAR(36) NOT NULL, request_id VARCHAR(36) NOT NULL,
   product_id VARCHAR(40) NOT NULL, title VARCHAR(64) NOT NULL, age INT NOT NULL,
-  amount INT NOT NULL, premium DECIMAL(14,2) NOT NULL, state VARCHAR(16) NOT NULL,
+  amount INT NOT NULL, premium DECIMAL(14,2) NOT NULL, state VARCHAR(24) NOT NULL,
   created BIGINT NOT NULL, expires BIGINT NOT NULL, policy VARCHAR(40) UNIQUE,
+  snapshot_json TEXT,
   UNIQUE(visitor,request_id)
 );
 CREATE TABLE IF NOT EXISTS visit (
