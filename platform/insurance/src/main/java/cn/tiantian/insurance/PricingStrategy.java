@@ -8,7 +8,7 @@ import java.math.RoundingMode;
 import java.util.List;
 import java.util.Set;
 
-/** 试算策略扩展点：登记支持的险种分类并实现第 4 步计算，新增险种无需修改主流程。 */
+/** 试算策略扩展点：登记支持的险种分类并实现第 4 步计算，新增险种分类无需修改主流程。 */
 interface PricingStrategy {
     Set<String> kinds();
 

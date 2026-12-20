@@ -29,6 +29,8 @@ class CiWorkflowTest(unittest.TestCase):
         self.assertIn("python agent/evaluate.py", text)
         self.assertRegex(text, r"scripts/start\.py[^\n]*--verify")
         self.assertIn("ADMIN_TOKEN", text)
+        self.assertIn("github.run_id", text)
+        self.assertNotIn("{{SECRET_", text)
         self.assertRegex(text, r"APP_TTL:\s*['\"]?5['\"]?")
         self.assertIn("mvn", text)
         self.assertIn("platform/pom.xml", text)

@@ -74,9 +74,10 @@ class UnderwritingMcpSseTest {
                     evaluateSchema = tool.path("inputSchema").path("properties");
                 }
             }
-            assertTrue(names.contains("screen"), names.toString());
+            assertEquals(2, names.size(), names.toString());
             assertTrue(names.contains("underwrite_scope"), names.toString());
             assertTrue(names.contains("underwrite_evaluate"), names.toString());
+            assertFalse(names.contains("screen"), names.toString());
             assertTrue(scopeSchema != null && scopeSchema.has("productId"), String.valueOf(scopeSchema));
             assertTrue(evaluateSchema != null, "missing evaluate schema");
             for (String parameter : List.of(

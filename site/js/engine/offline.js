@@ -13,6 +13,7 @@ import { uuid } from '../ui.js'
 const STORAGE_KEY = ['tti', 'v2', 'offline'].join('.')
 const OFFLINE_ADMIN_TOKEN = ['demo', 'admin'].join('-')
 const ORDER_TTL_MS = 900_000
+const REVIEW_TTL_MS = 86_400_000
 const UNDERWRITING_TTL_MS = 1_800_000
 const LOCAL_ACCEPT_DELAY_MS = 650
 
@@ -293,7 +294,9 @@ export class OfflineEngine {
         changed = true
       }
       if (
-        (order.state === 'QUEUED' || order.state === 'PENDING') &&
+        (order.state === 'QUEUED' ||
+          order.state === 'PENDING' ||
+          order.state === 'UNDERWRITING_REVIEW') &&
         order.expires <= now
       ) {
         order.state = 'CLOSED'
@@ -449,7 +452,7 @@ export class OfflineEngine {
       premium: quoteResult.premium,
       state: initialState,
       created: now,
-      expires: now + ORDER_TTL_MS,
+      expires: now + (initialState === 'UNDERWRITING_REVIEW' ? REVIEW_TTL_MS : ORDER_TTL_MS),
       policy: null,
       snapshot,
     }
@@ -898,7 +901,7 @@ export class OfflineEngine {
       premium: quoteResult.premium,
       state: 'UNDERWRITING_REVIEW',
       created: now,
-      expires: now + ORDER_TTL_MS,
+      expires: now + REVIEW_TTL_MS,
       policy: null,
       snapshot: this.buildSnapshot(quoteResult, underwriting, now),
     }
@@ -922,4 +925,10 @@ function decimalScale(value) {
   return index >= 0 ? text.length - index - 1 : 0
 }
 
-export { OFFLINE_ADMIN_TOKEN, ORDER_TTL_MS, UNDERWRITING_TTL_MS, LOCAL_ACCEPT_DELAY_MS }
+export {
+  OFFLINE_ADMIN_TOKEN,
+  ORDER_TTL_MS,
+  REVIEW_TTL_MS,
+  UNDERWRITING_TTL_MS,
+  LOCAL_ACCEPT_DELAY_MS,
+}

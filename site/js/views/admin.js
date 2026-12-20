@@ -9,7 +9,7 @@ import {
   toast,
   errorText,
   statusTone,
-  STATE_LABELS,
+  stateLabel,
 } from '../ui.js'
 import { OFFLINE_ADMIN_TOKEN } from '../engine/offline.js'
 import { snapshotSummary } from './snapshot.js'
@@ -724,7 +724,7 @@ export function mount(root, app) {
               `已审核通过：投保单 ${updated.id.slice(-6)} 已流转为 PENDING，并重置支付过期窗口 ${formatTime(updated.expires)}。`,
               'success'
             )
-            toast('人工复核通过，投保单已转为待支付', 'success')
+            toast(`人工复核通过，投保单已转为 ${stateLabel('PENDING')}`, 'success')
             refreshQueue()
           }
         )
@@ -755,7 +755,7 @@ export function mount(root, app) {
             'div',
             { class: 'badge-row' },
             h('b', { text: order.title }),
-            badge(`${STATE_LABELS[order.state] || order.state} · ${order.state}`, statusTone(order.state)),
+            badge(stateLabel(order.state), statusTone(order.state)),
             h('span', { class: 'order-price', text: `¥ ${money(order.premium)}` })
           ),
           h('span', { class: 'field-hint', text: formatTime(snapshot.capturedAt || order.expires) })

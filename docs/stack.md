@@ -27,7 +27,7 @@ python scripts/start.py
 
 本地版使用 H2 内存库、JVM 锁、内存调度器与进程内缓存，不依赖 Docker、模型密钥或外部服务。按 Ctrl+C 停止应用。重新构建前先退出旧进程。
 
-运营接口（改费率/因子/方案/上下架、人工复核审批）要求启动前设置环境变量 `ADMIN_TOKEN`，并在运营看板输入同一令牌；未设置、缺失或错误统一返回 403。延迟关单在本地由内存补偿调度器按 `app.ttl` 秒（环境变量 `APP_TTL`，默认 900）执行；进行快速端到端验证时建议设为 `5`。
+运营接口（改费率/因子/方案/上下架、人工复核审批）要求启动前设置环境变量 `ADMIN_TOKEN`，并在运营看板输入同一令牌；未设置、缺失或错误统一返回 403。延迟关单在本地由内存补偿调度器按 `app.ttl` 秒（环境变量 `APP_TTL`，默认 900）执行；人工复核期限由 `app.review-ttl` 秒（环境变量 `REVIEW_TTL`，默认 86400）控制，复核超时由同一补偿扫描条件关单。进行快速端到端验证时建议设 `APP_TTL=5`。
 
 ```bash
 # 不启动常驻服务：构建并启动本地栈、运行 V2 全链路冒烟后自动停止
@@ -83,6 +83,7 @@ XXL-JOB 容器通过 `host.docker.internal:19999` 回连执行器。确保本机
 | `LLM_MODEL` | 模型服务支持的聊天模型标识，评测还需支持结构化输出 |
 | `ADMIN_TOKEN` | 可选；运营改价、人工复核与冒烟中相关验证所需的管理令牌 |
 | `APP_TTL` | 可选；支付期限秒数（默认 900）；端到端验证延迟关单建议设为 `5` |
+| `REVIEW_TTL` | 可选；人工复核期限秒数（默认 86400）；复核超时由补偿扫描条件关单 |
 | `COMPOSE_PROJECT_NAME` | 可选；建议使用新项目名（如 `tti_v2_final`）避免旧 schema 数据卷 |
 | `TT_WSL_DISTRO` | 可选；Windows 下指定已安装 Docker 的 WSL 发行版（如 `Ubuntu`） |
 
@@ -99,14 +100,16 @@ python scripts/start.py --down
 
 全栈模式下三个 Java 服务注册到 Nacos，网关通过 `lb://tiantian-insurance` 与 `lb://tiantian-rule` 负载均衡；Python 助手的检查点写入 PostgreSQL，知识缓存写入 Redis，检索与生成使用本地 BGE-M3、交叉编码器重排、Milvus 三路检索和聊天模型。`--full --verify` 的冒烟除业务链路外还会核验：Nacos 三服务健康实例、PostgreSQL 会话检查点、Redis 问答缓存与产品聚合缓存键、RabbitMQ 三队列（含延迟队列 TTL/DLX 参数）与三交换机/绑定、XXL-JOB 管理端可达及两个任务已启用、Milvus 集合切片数与 `dense`（COSINE）/`sparse`（IP）/`keyword`（BM25）三路索引。`--middleware` 模式复用同一冒烟并跳过未启动的 Milvus 检查。
 
+复核超时：Java 服务对处于 `UNDERWRITING_REVIEW` 的投保单按建单时写入的 `expires = now + app.review-ttl`（环境变量 `REVIEW_TTL`，默认 86400 秒）计时；本地调度器与全栈 XXL-JOB `compensateOrders` 补偿扫描会条件关单已过期的复核投保单，审批通过/拒绝则分别流转到 `PENDING`（重置 `app.ttl` 支付窗口）或 `CLOSED`。
+
 知识目录支持多文档 Markdown、TXT 与 PDF（含 `scripts/make_scan_pdf.py` 生成的纯图片扫描件及其 OCR sidecar）。扫描页文本不足 30 字时触发 RapidOCR，缺失 full 依赖时回退旁路文本；切片按标题层级与表格/列表边界结构化切分，单块最多 560 字、重叠 60 字，并保留文档、产品、章节与表格元数据。更换语料后重启，按语料内容摘要校验 Milvus 集合，摘要或切片数不一致时重建并重写全部切片。更换模型时请使用新的隔离数据库或更新集合版本。检索使用原问题和四路改写，分别送入稠密、稀疏、BM25，按 RRF 融合并去重，交叉编码器重排后取三条证据。
 
 评测集在 [cases.json](../agent/cases.json)，共 50 道原创虚构题（单跳事实、多跳对比、责任免除陷阱、知识库未覆盖拒答、非保险拦截五类），检索命中按预期来源编号前缀判断。`agent/evaluate.py` 支持 `--backend bm25|dense|hybrid` 或 `--configs bm25,dense,hybrid` 选择消融配置，`--ragas` 启用本地 BGE-M3 作为 Embedding 后端的四指标判分（Faithfulness、Answer Relevancy、Context Precision、Context Recall），`--strictness`、`--max-contexts`、`--concurrency`、`--case-ids`、`--report`、`--markdown-report` 控制成本与定向复测；每次质量评测都绕过 FAQ 缓存重新检索与生成，另外单独测量 FAQ 缓存未命中/命中延迟。三组消融可逐配置分进程运行后用 `--merge --reports ...` 合并，`docs/evaluation/ablation.json` 与 [评测报告](evaluation/report.md) 为已固化的 50 题实测结果（含 Bad Case 归因、改进复测与预算记录），可直接供前端与 README 引用。无密钥的本地 BM25 快速回归只需运行 `python agent/evaluate.py`；通过 `scripts/start.py --full --evaluate` 运行时仍会将单配置报告写入 `.runtime/evaluation.json`。
 
-性能基准脚本 `scripts/benchmarks.py` 默认在本地 H2 + 本地调度器 + 进程内缓存上测量三组对比并将结果写入 `site/data/benchmarks.json` 与 [benchmarks.md](benchmarks.md)；`--full` 时订单受理走 MySQL/RabbitMQ，聚合查询走 MySQL 真实表（使用历史基准日期并在结束后清理），FAQ 缓存清空 Redis 后测量。可用 `--aggregate-only`、`--http-only`、`--no-start` 分项或复用已启动服务。
+性能基准脚本 `scripts/benchmarks.py` 默认在本地 H2 + 本地调度器 + 进程内缓存上测量三组对比并将结果写入 `site/data/benchmarks.json` 与 [benchmarks.md](benchmarks.md)；`--middleware` 在六容器中间件栈（MySQL + RabbitMQ + Redis + Nacos + XXL-JOB + 本地 BM25）上测量投保单 RabbitMQ 异步受理、MySQL 聚合（使用历史基准日期并在结束后清理）与 Redis FAQ 缓存，`--full` 使用七容器全栈与模型；`--merge-inputs` 可把本地与中间件/全栈 JSON 报告合并为多环境报告。可用 `--aggregate-only`、`--http-only`、`--no-start` 分项或复用已启动服务；中间件基准结束后用 `python scripts/start.py --middleware --down` 停止并移除容器。
 
 ## 支付宝沙箱
 
 默认走本地模拟支付。中间件或全栈版启动前，设置 `ALIPAY_ENABLED=true`，配置沙箱的 `ALIPAY_APP_ID`、`ALIPAY_SELLER_ID`、`ALIPAY_PRIVATE_KEY`、`ALIPAY_PUBLIC_KEY` 和 `ALIPAY_NOTIFY_URL`。私钥为应用私钥，验签使用支付宝公钥。使用独立的沙箱应用和沙箱买家。网关固定为[支付宝沙箱](https://aipay.alipay.com/article/3725)，仅将 HTTPS 回调路径转发到本地 `POST /api/alipay/notify`。
 
-选择待支付申请，进入沙箱页面付款。核验应用、卖家、签名、交易状态、金额、订单和期限后出单。重新加载保单页确认结果。启用沙箱时模拟支付端点返回 403。自动检查仅验证签名链接和模拟端点禁用，买家操作及通知到达需单独验证。逾期到账需人工对账，未实现退款。
+选择待支付投保单，进入沙箱页面付款。核验应用、卖家、签名、交易状态、金额、投保单和期限后出单。重新加载保单页确认结果。启用沙箱时模拟支付端点返回 403。自动检查仅验证签名链接和模拟端点禁用，买家操作及通知到达需单独验证。逾期到账需人工对账，未实现退款。

@@ -8,7 +8,6 @@
 
 - 共享变量库：`underwriting.vl.xml`（`Applicant` 类别映射为 `java.util.HashMap`，输入 `productId`、`age`、`occupationClass`、`admitted`、`diseasesText`，输出 `decision`、`reason`）。
 - 按产品规则集：`underwriting-<productId>.rs.xml`，产品标识与产品目录 `underwritingPack` 一致，覆盖 `harbor`、`peak`、`grove`、`breeze`、`tide`、`pine` 六款产品。
-- 旧版演示初筛：`screen.rs.xml`，保留 `screen(age, admitted)` 工具的原有输出（`超出演示年龄范围` / `转人工复核` / `演示初筛通过`），判定同样由 URule 规则执行。
 - 核保范围元数据：`underwriting-scopes.json`，供 `underwrite_scope` 返回，并与规则资产阈值保持一致（边界测试逐产品校验）；`UnderwritingScopes` 校验禁忌疾病数量为 5–7 项、无重复项且年龄/职业阈值合法。
 
 规则优先级与决策口径（同一 `activation-group`，盐值高者优先，只触发一条规则）：
@@ -42,9 +41,7 @@
 
 ## MCP SSE 工具
 
-规则服务在 `/sse` 提供 Spring AI MCP Server SSE 协议（消息端点 `/mcp/message`），工具列表包含两个新工具与兼容保留的 `screen`：
-
-- `screen(age, admitted)`：旧版演示初筛，返回字符串（MCP 文本为 JSON 字符串），输出仍为 `超出演示年龄范围` / `转人工复核` / `演示初筛通过`。
+规则服务在 `/sse` 提供 Spring AI MCP Server SSE 协议（消息端点 `/mcp/message`），仅暴露两个标准化工具：
 - `underwrite_scope(productId)`：成功返回 JSON 对象：
 
 ```json

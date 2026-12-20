@@ -16,7 +16,7 @@ class PricingStrategyRegistry {
             for (String kind : strategy.kinds()) {
                 PricingStrategy previous = byKind.put(kind, strategy);
                 if (previous != null) {
-                    throw new IllegalStateException("险种 " + kind + " 重复注册试算策略");
+                    throw new IllegalStateException("险种分类 " + kind + " 重复注册试算策略");
                 }
             }
         }

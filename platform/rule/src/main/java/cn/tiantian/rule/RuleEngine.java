@@ -17,8 +17,6 @@ import org.springframework.stereotype.Component;
 /** 加载并缓存 URule 知识包，按输入事实执行规则会话并返回命中规则与输出变量。 */
 @Component
 class RuleEngine {
-    static final String SCREEN_ASSET = "classpath:rules/screen.rs.xml";
-
     record Outcome(List<String> firedRules, String decision, String reason) {}
 
     private final KnowledgeService knowledgeService;
@@ -26,7 +24,6 @@ class RuleEngine {
 
     RuleEngine(KnowledgeService knowledgeService, UnderwritingScopes scopes) {
         this.knowledgeService = knowledgeService;
-        packageFor(SCREEN_ASSET);
         for (String productId : scopes.productIds()) {
             packageFor(productAsset(productId));
         }

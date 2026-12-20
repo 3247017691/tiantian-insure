@@ -66,33 +66,35 @@
 QUEUED ──异步受理──► PENDING ──支付确认──► ISSUED
    │                    │
    │                    └──支付超时──► CLOSED
-   └──支付超时──► CLOSED
+   └──受理前超时──► CLOSED
 
 UNDERWRITING_REVIEW ──运营通过──► PENDING（重置支付过期窗口为 now + app.ttl）
-                    └─运营拒绝──► CLOSED
+                    ├─运营拒绝──► CLOSED
+                    └─复核超时──► CLOSED
 ```
 
 合法跃迁仅限：`QUEUED → PENDING`、`QUEUED → CLOSED`、`UNDERWRITING_REVIEW → PENDING`、`UNDERWRITING_REVIEW → CLOSED`、`PENDING → ISSUED`、`PENDING → CLOSED`；`ISSUED` 与 `CLOSED` 为终态，非法跃迁返回 HTTP 409。处于 `UNDERWRITING_REVIEW` 时：
 
 - 模拟支付 `POST /api/orders/{id}/simulate` 返回 409（沙箱开启时统一返回 403）。
 - 沙箱下单 `POST /api/orders/{id}/sandbox` 返回 409。
-- 调度器不会自动受理或按支付期限关单；只有运营审批或拒绝会离开该状态。
+- 建单时以 `expires = now + app.review-ttl`（默认 86400 秒）作为复核截止时间；本地调度器与 XXL-JOB `compensateOrders` 补偿扫描会按条件更新将已过期的 `UNDERWRITING_REVIEW` 置为 `CLOSED`，已过期或已关闭的投保单审批通过返回 409。
+- 运营审批通过会流转为 `PENDING` 并把 `expires` 重置为 `now + app.ttl`；运营拒绝立即关单为 `CLOSED`。
 
 ## 支付与沙箱
 
 - `POST /api/orders/{id}/simulate`：本地模拟支付。仅 `PENDING`、未过期且锁定保费一致的投保单可出单；沙箱开启（`app.sandbox=true`）时返回 403。重复调用幂等返回同一保单号。
 - `POST /api/orders/{id}/sandbox`：沙箱下单，返回 `{"url":"..."}` 的支付宝 RSA2 签名支付链接。仅 `PENDING` 且剩余期限不少于 1 分钟时可用，否则 409；`UNDERWRITING_REVIEW` 同样返回 409。
-- `POST /api/alipay/notify`：支付宝异步通知，校验 RSA2 签名、`app_id`、`seller_id`、`trade_status`、`total_amount` 与订单号后，最多生成一份保单 `TT-<orderId>`；重复回调幂等返回 `success`。
+- `POST /api/alipay/notify`：支付宝异步通知，校验 RSA2 签名、`app_id`、`seller_id`、`trade_status`、`total_amount` 与投保单号后，最多生成一份保单 `TT-<orderId>`；重复回调幂等返回 `success`。
 - 保单即 `ISSUED` 状态的投保单，保留 `policy` 字段与提交时固化的 `snapshot`；一份投保单最多对应一份保单。
 
 ## 运营人工复核接口
 
-以下接口均要求请求头 `X-Admin` 等于配置的 `ADMIN_TOKEN`（环境变量 `ADMIN_TOKEN`）；未配置、缺失或错误统一返回 403 `FORBIDDEN`。状态不合法返回 409 `CONFLICT`，订单不存在返回 404 `NOT_FOUND`，非法 `state` 参数返回 400 `BAD_REQUEST`。
+以下接口均要求请求头 `X-Admin` 等于配置的 `ADMIN_TOKEN`（环境变量 `ADMIN_TOKEN`）；未配置、缺失或错误统一返回 403 `FORBIDDEN`。状态不合法返回 409 `CONFLICT`，投保单不存在返回 404 `NOT_FOUND`，非法 `state` 参数返回 400 `BAD_REQUEST`。
 
 | 方法与路径 | 行为 | 成功响应 |
 | --- | --- | --- |
 | `GET /api/admin/orders?state=UNDERWRITING_REVIEW` | 列出指定状态的投保单；省略 `state` 列出全部；按创建时间倒序 | 200，`OrderView` 数组 |
-| `POST /api/admin/orders/{id}/approve` | 仅 `UNDERWRITING_REVIEW → PENDING`，并把 `expires` 重置为当前时间 + `app.ttl`（默认 900 秒） | 200，更新后的 `OrderView` |
+| `POST /api/admin/orders/{id}/approve` | 仅未过期的 `UNDERWRITING_REVIEW → PENDING`（已过期或已关闭返回 409），并把 `expires` 重置为当前时间 + `app.ttl`（默认 900 秒） | 200，更新后的 `OrderView` |
 | `POST /api/admin/orders/{id}/reject` | 仅 `UNDERWRITING_REVIEW → CLOSED` | 200，更新后的 `OrderView` |
 
 合法 `state` 取值：`QUEUED`、`PENDING`、`UNDERWRITING_REVIEW`、`ISSUED`、`CLOSED`。
@@ -168,6 +170,6 @@ UNDERWRITING_REVIEW ──运营通过──► PENDING（重置支付过期窗�
 ## 配置与数据
 
 - 核保规则服务地址：本地 `app.rule.base-url=http://127.0.0.1:8184`、`app.rule.load-balanced=false`；全栈 profile 使用 `app.rule.base-url=http://tiantian-rule`、`app.rule.load-balanced=true`，通过 `spring-cloud-starter-loadbalancer` + Nacos 解析实例。
-- 支付期限 TTL：`app.ttl`（秒，默认 900）；人工复核通过时以审批时刻重新计算 `expires`。全栈模式将 `app.ttl` 换算为毫秒作为 `tiantian.close.delay` 队列级 `x-message-ttl`，到期经死信交换机 `tiantian.close.exchange`（路由键 `close`）进入 `tiantian.close` 条件关单，仅关闭仍为 `PENDING` 且已到期的单据。
-- 并发锁与兜底：全栈模式 `LockProvider` 使用 Redisson（`app.lock.wait-ms` 默认 5000、`app.lock.lease-ms` 默认 15000），键为 `tti:lock:order:{visitor}:{idempotencyKey}`；本地模式使用 JVM 分段锁与 `${app.poll:1500}` 毫秒内存轮询。XXL-JOB `compensateOrders` 每 30 秒兜底关闭超时 `QUEUED`/`PENDING` 并重新投递 `QUEUED`；`aggregateVisits` 仍按分钟预统计日汇总（本地由 `${app.metrics.poll:5000}` 毫秒轮询替代）。
+- 支付期限 TTL：`app.ttl`（秒，默认 900）；人工复核期限 TTL：`app.review-ttl`（秒，默认 86400），携带 `MANUAL_REVIEW` 结论建单时 `expires = now + app.review-ttl`；人工复核通过时以审批时刻重新计算 `expires = now + app.ttl`。全栈模式将 `app.ttl` 换算为毫秒作为 `tiantian.close.delay` 队列级 `x-message-ttl`，到期经死信交换机 `tiantian.close.exchange`（路由键 `close`）进入 `tiantian.close` 条件关单，仅关闭仍为 `PENDING` 且已到期的单据；`UNDERWRITING_REVIEW` 超时由补偿扫描条件关单。
+- 并发锁与兜底：全栈模式 `LockProvider` 使用 Redisson（`app.lock.wait-ms` 默认 5000、`app.lock.lease-ms` 默认 15000），键为 `tti:lock:order:{visitor}:{idempotencyKey}`；本地模式使用 JVM 分段锁与 `${app.poll:1500}` 毫秒内存轮询。XXL-JOB `compensateOrders` 每 30 秒兜底关闭超时 `QUEUED`/`PENDING`/`UNDERWRITING_REVIEW` 并重新投递 `QUEUED`；`aggregateVisits` 仍按分钟预统计日汇总（本地由 `${app.metrics.poll:5000}` 毫秒轮询替代）。
 - 表 `application_order` 新增 `snapshot_json TEXT`，`state` 列扩展为 `VARCHAR(24)` 以容纳 `UNDERWRITING_REVIEW`。已有全栈 MySQL 数据卷升级时需手动执行：`ALTER TABLE application_order MODIFY state VARCHAR(24) NOT NULL, ADD COLUMN snapshot_json TEXT`。

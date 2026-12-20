@@ -42,7 +42,7 @@
 
 **核保范围（Underwriting Scope）**
 
-某产品允许投保的年龄与职业等级边界，以及必须逐项确认的有限禁忌疾病清单（每款产品 5–7 项）。核保范围只描述需要确认的输入边界，不给出承保结论。
+某产品允许投保的年龄与职业等级边界，以及必须逐项确认的有限禁忌疾病清单（每款产品 5–7 项）。核保范围只描述需要确认的输入边界，不给出核保结论。
 
 避免混用：健康告知、核保规则、核保结论、投保须知。
 
@@ -64,11 +64,11 @@
 
 - `QUEUED`：已建单、等待异步受理；未携带核保结论或携带 `APPROVED` 结论提交时进入。
 - `PENDING`：已受理、等待支付；人工复核通过后也转入此状态并重置支付过期窗口。
-- `UNDERWRITING_REVIEW`：携带 `MANUAL_REVIEW` 结论建单后的待人工审核状态，期间禁止支付确认与沙箱下单。
+- `UNDERWRITING_REVIEW`：携带 `MANUAL_REVIEW` 结论建单后的待人工审核状态，建单时以 `expires`（默认 `app.review-ttl` 86400 秒）作为复核截止时间，期间禁止支付确认与沙箱下单；审批通过后按 `app.ttl` 重置支付过期窗口。
 - `ISSUED`：支付确认成功并生成唯一保单后的终态。
-- `CLOSED`：支付超时、人工复核拒绝或复核超时后的终态，拒绝后续支付确认。
+- `CLOSED`：待受理超时、支付超时、人工复核拒绝或复核超时后的终态，拒绝后续支付确认。
 
-`DECLINED` 结论在提交阶段被拦截，不创建投保单。允许的流转仅为 `QUEUED → PENDING`、`UNDERWRITING_REVIEW → PENDING`、`UNDERWRITING_REVIEW → CLOSED`、`PENDING → ISSUED` 与 `PENDING → CLOSED`；`ISSUED` 与 `CLOSED` 不可再变。
+`DECLINED` 结论在提交阶段被拦截，不创建投保单。允许的流转仅为 `QUEUED → PENDING`、`QUEUED → CLOSED`（受理前过期）、`UNDERWRITING_REVIEW → PENDING`、`UNDERWRITING_REVIEW → CLOSED`、`PENDING → ISSUED` 与 `PENDING → CLOSED`；`ISSUED` 与 `CLOSED` 不可再变。
 
 避免混用：订单、保单、申请单、核保结论；不要用“待受理”“待支付”“已支付”“已取消”代替状态码。
 
@@ -80,7 +80,7 @@
 
 **关单**
 
-将仍未支付的投保单置为 `CLOSED` 的终止动作，触发原因包括支付超时、人工复核拒绝与复核超时。关单只作用于投保单，不影响已出单的 `ISSUED` 保单。
+将仍未支付的投保单置为 `CLOSED` 的终止动作，触发原因包括待受理超时、支付超时、人工复核拒绝与复核超时。关单只作用于投保单，不影响已出单的 `ISSUED` 保单。
 
 避免混用：退保、撤单、作废、取消保单；关单不是退保，也不会撤销已生效的保单。
 

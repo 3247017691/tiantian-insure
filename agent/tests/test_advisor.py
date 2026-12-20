@@ -614,9 +614,9 @@ class ToolResultParsingTest(unittest.TestCase):
         self.assertEqual(parsed["tabooDiseases"], ["乙肝"])
 
         quoted = SimpleNamespace(
-            isError=False, content=[SimpleNamespace(text='"演示初筛通过"')]
+            isError=False, content=[SimpleNamespace(text='"quoted-json-string"')]
         )
-        self.assertEqual(advisor.parse_tool_result(quoted), "演示初筛通过")
+        self.assertEqual(advisor.parse_tool_result(quoted), "quoted-json-string")
 
         error = SimpleNamespace(
             isError=True, content=[SimpleNamespace(text="产品不存在或已下架")]

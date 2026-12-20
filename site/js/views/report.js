@@ -546,6 +546,7 @@ function renderBenchmarks(container, payload) {
     }
   }
   const labelMap = {
+    mode: '模式',
     name: '基准项',
     group: '分组',
     metric: '指标',

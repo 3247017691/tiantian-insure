@@ -623,7 +623,7 @@ def check():
             assert "拒保" in declined.json()["message"], declined.text
             assert uw.get("orders").json() == []
 
-        # 标准承保结论卡片参数可直接提交投保单并写入锁价快照
+        # 标准承保核保结论卡片参数可直接提交投保单并写入锁价快照
         with fresh_chat() as uw:
             result = (
                 uw.post(
