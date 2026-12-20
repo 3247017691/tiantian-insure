@@ -1,6 +1,595 @@
 {
   "schema_version": 1,
-  "generated_at": null,
-  "benchmarks": [],
-  "note": "性能基准数据由后续票据写入（同步 vs 异步投保、实时聚合 vs 预统计、FAQ 缓存命中对比）。"
+  "generated_at": "2026-12-19T12:55:26+00:00",
+  "environment": {
+    "mode": "local",
+    "mode_label": "本地 H2 内存库 + 本地调度器 + 进程内缓存",
+    "date": "2026-12-19",
+    "os": "Windows-11-10.0.26300-SP0",
+    "machine": "AMD64",
+    "python": "3.13.9",
+    "java": "21.0.12.1",
+    "cpu_count": 16,
+    "memory_gb": 15.7,
+    "order_backend": "H2 in-memory + LocalOrderDispatcher (JVM 调度器)",
+    "faq_cache_backend": "MemoryCache (知识服务进程内)",
+    "single_machine": true,
+    "aggregate_engine": "H2 2.3.232 (2024-08-11)"
+  },
+  "conditions": {
+    "local_single_machine": true,
+    "note": "本机单机实测，非生产压测；数据仅用于可复现对比。",
+    "order_iterations": 30,
+    "order_warmup": 3,
+    "order_poll_interval_ms": 2,
+    "aggregate_dataset_rows": 50000,
+    "aggregate_days": 7,
+    "aggregate_iterations": 15,
+    "aggregate_warmup": 3,
+    "faq_questions": 5,
+    "faq_hit_repeats": 5
+  },
+  "note": "本机单机实测（2026-12-19，本地 H2 内存库 + 本地调度器 + 进程内缓存）：订单 30 次迭代（预热 3，轮询 2 ms）；聚合基准 50000 条明细 / 7 天 × 15 次迭代（预热 3）；FAQ 5 题 × 命中重复 5 次。仅用于可复现对比，不代表生产容量或线上 SLA。",
+  "benchmarks": [
+    {
+      "group": "投保受理（同步入库 vs 异步受理）",
+      "name": "同步入库（POST /api/orders 同步写库返回）",
+      "case": "n=30 · 本地 H2 + JVM 调度器 · 本机回环",
+      "metric": "P50",
+      "value": 7.557,
+      "unit": "ms",
+      "note": "含 HTTP 回环、幂等锁、试算与锁价快照同步写库"
+    },
+    {
+      "group": "投保受理（同步入库 vs 异步受理）",
+      "name": "同步入库（POST /api/orders 同步写库返回）",
+      "case": "n=30 · 本地 H2 + JVM 调度器 · 本机回环",
+      "metric": "P95",
+      "value": 8.871,
+      "unit": "ms",
+      "note": "含 HTTP 回环、幂等锁、试算与锁价快照同步写库"
+    },
+    {
+      "group": "投保受理（同步入库 vs 异步受理）",
+      "name": "异步受理（提交→PENDING，含队列/调度器消费）",
+      "case": "n=30 · 本地 H2 + JVM 调度器 · 本机回环",
+      "metric": "P50",
+      "value": 16.273,
+      "unit": "ms",
+      "note": "含同步写库与异步受理全流程"
+    },
+    {
+      "group": "投保受理（同步入库 vs 异步受理）",
+      "name": "异步受理（提交→PENDING，含队列/调度器消费）",
+      "case": "n=30 · 本地 H2 + JVM 调度器 · 本机回环",
+      "metric": "P95",
+      "value": 17.758,
+      "unit": "ms",
+      "note": "含同步写库与异步受理全流程"
+    },
+    {
+      "group": "投保受理（同步入库 vs 异步受理）",
+      "name": "异步受理增量（提交响应→PENDING）",
+      "case": "n=30 · 本地 H2 + JVM 调度器 · 本机回环",
+      "metric": "P50",
+      "value": 8.536,
+      "unit": "ms",
+      "note": "轮询间隔 2 ms，含轮询开销"
+    },
+    {
+      "group": "投保受理（同步入库 vs 异步受理）",
+      "name": "异步受理增量（提交响应→PENDING）",
+      "case": "n=30 · 本地 H2 + JVM 调度器 · 本机回环",
+      "metric": "P95",
+      "value": 9.564,
+      "unit": "ms",
+      "note": "轮询间隔 2 ms，含轮询开销"
+    },
+    {
+      "group": "聚合查询（明细实时聚合 vs 日汇总表预统计）",
+      "name": "明细实时聚合（visit 单日 PV/UV/DAU）",
+      "case": "n=15 · 50000 条明细 / 7 天 · H2 2.3.232 (2024-08-11)",
+      "metric": "P50",
+      "value": 10.662,
+      "unit": "ms",
+      "note": "扫描 visit 明细表 COUNT(*) 与 COUNT(DISTINCT visitor/member_id)"
+    },
+    {
+      "group": "聚合查询（明细实时聚合 vs 日汇总表预统计）",
+      "name": "明细实时聚合（visit 单日 PV/UV/DAU）",
+      "case": "n=15 · 50000 条明细 / 7 天 · H2 2.3.232 (2024-08-11)",
+      "metric": "P95",
+      "value": 13.003,
+      "unit": "ms",
+      "note": "扫描 visit 明细表 COUNT(*) 与 COUNT(DISTINCT visitor/member_id)"
+    },
+    {
+      "group": "聚合查询（明细实时聚合 vs 日汇总表预统计）",
+      "name": "日汇总表查询（daily 单日）",
+      "case": "n=15 · 50000 条明细 / 7 天 · H2 2.3.232 (2024-08-11)",
+      "metric": "P50",
+      "value": 0.209,
+      "unit": "ms",
+      "note": "预统计日汇总表单日点查"
+    },
+    {
+      "group": "聚合查询（明细实时聚合 vs 日汇总表预统计）",
+      "name": "日汇总表查询（daily 单日）",
+      "case": "n=15 · 50000 条明细 / 7 天 · H2 2.3.232 (2024-08-11)",
+      "metric": "P95",
+      "value": 0.367,
+      "unit": "ms",
+      "note": "预统计日汇总表单日点查"
+    },
+    {
+      "group": "聚合查询（明细实时聚合 vs 日汇总表预统计）",
+      "name": "明细实时聚合（visit 近 7 日分组）",
+      "case": "n=15 · 50000 条明细 / 7 天 · H2 2.3.232 (2024-08-11)",
+      "metric": "P50",
+      "value": 29.788,
+      "unit": "ms",
+      "note": "visit 明细近 7 日 GROUP BY 实时聚合"
+    },
+    {
+      "group": "聚合查询（明细实时聚合 vs 日汇总表预统计）",
+      "name": "明细实时聚合（visit 近 7 日分组）",
+      "case": "n=15 · 50000 条明细 / 7 天 · H2 2.3.232 (2024-08-11)",
+      "metric": "P95",
+      "value": 43.903,
+      "unit": "ms",
+      "note": "visit 明细近 7 日 GROUP BY 实时聚合"
+    },
+    {
+      "group": "聚合查询（明细实时聚合 vs 日汇总表预统计）",
+      "name": "日汇总表查询（daily 近 7 日看板）",
+      "case": "n=15 · 50000 条明细 / 7 天 · H2 2.3.232 (2024-08-11)",
+      "metric": "P50",
+      "value": 0.174,
+      "unit": "ms",
+      "note": "与 GET /api/metrics 相同的日汇总看板查询"
+    },
+    {
+      "group": "聚合查询（明细实时聚合 vs 日汇总表预统计）",
+      "name": "日汇总表查询（daily 近 7 日看板）",
+      "case": "n=15 · 50000 条明细 / 7 天 · H2 2.3.232 (2024-08-11)",
+      "metric": "P95",
+      "value": 0.452,
+      "unit": "ms",
+      "note": "与 GET /api/metrics 相同的日汇总看板查询"
+    },
+    {
+      "group": "FAQ 缓存（未命中 vs 命中）",
+      "name": "FAQ 缓存未命中（/api/chat 端到端）",
+      "case": "n=5 题 × 命中 5 次 · MemoryCache · 经网关 /api/chat",
+      "metric": "P50",
+      "value": 34.494,
+      "unit": "ms",
+      "note": "首次请求断言 cache_hit=false，经网关/助手/A2A 检索生成"
+    },
+    {
+      "group": "FAQ 缓存（未命中 vs 命中）",
+      "name": "FAQ 缓存未命中（/api/chat 端到端）",
+      "case": "n=5 题 × 命中 5 次 · MemoryCache · 经网关 /api/chat",
+      "metric": "P95",
+      "value": 173.376,
+      "unit": "ms",
+      "note": "首次请求断言 cache_hit=false，经网关/助手/A2A 检索生成"
+    },
+    {
+      "group": "FAQ 缓存（未命中 vs 命中）",
+      "name": "FAQ 缓存命中（/api/chat 端到端）",
+      "case": "n=5 题 × 命中 5 次 · MemoryCache · 经网关 /api/chat",
+      "metric": "P50",
+      "value": 29.066,
+      "unit": "ms",
+      "note": "重复请求断言 cache_hit=true 且回答与出处一致"
+    },
+    {
+      "group": "FAQ 缓存（未命中 vs 命中）",
+      "name": "FAQ 缓存命中（/api/chat 端到端）",
+      "case": "n=5 题 × 命中 5 次 · MemoryCache · 经网关 /api/chat",
+      "metric": "P95",
+      "value": 35.552,
+      "unit": "ms",
+      "note": "重复请求断言 cache_hit=true 且回答与出处一致"
+    },
+    {
+      "group": "FAQ 缓存（未命中 vs 命中）",
+      "name": "平均提速（未命中均值 / 命中均值）",
+      "case": "n=5 题 × 命中 5 次 · MemoryCache · 经网关 /api/chat",
+      "metric": "平均",
+      "value": 2.3,
+      "unit": "x",
+      "note": "同一问题首次未命中与重复命中的平均延迟比"
+    }
+  ],
+  "details": {
+    "order": {
+      "group": "投保受理（同步入库 vs 异步受理）",
+      "iterations": 30,
+      "warmup": 3,
+      "poll_interval_ms": 2,
+      "queue_backend": "LocalOrderDispatcher (JVM 调度器)",
+      "submit_ms": {
+        "count": 30,
+        "avg": 7.557,
+        "p50": 7.557,
+        "p95": 8.871,
+        "min": 6.158,
+        "max": 9.766,
+        "samples": [
+          7.64,
+          6.668,
+          8.672,
+          8.126,
+          9.034,
+          8.422,
+          8.055,
+          9.766,
+          8.337,
+          8.37,
+          7.714,
+          8.086,
+          8.153,
+          7.474,
+          7.006,
+          7.753,
+          7.446,
+          6.158,
+          8.486,
+          7.27,
+          6.469,
+          7.185,
+          8.157,
+          6.78,
+          6.432,
+          6.733,
+          6.638,
+          6.37,
+          7.118,
+          6.185
+        ]
+      },
+      "accept_total_ms": {
+        "count": 30,
+        "avg": 16.043,
+        "p50": 16.273,
+        "p95": 17.758,
+        "min": 13.096,
+        "max": 19.585,
+        "samples": [
+          16.256,
+          14.464,
+          16.939,
+          17.888,
+          17.598,
+          17.463,
+          16.705,
+          19.585,
+          16.472,
+          17.3,
+          16.383,
+          16.159,
+          16.663,
+          15.796,
+          16.08,
+          16.699,
+          16.428,
+          14.59,
+          17.048,
+          16.14,
+          14.477,
+          14.542,
+          17.478,
+          15.167,
+          14.19,
+          14.236,
+          14.802,
+          14.341,
+          16.289,
+          13.096
+        ]
+      },
+      "accept_increment_ms": {
+        "count": 30,
+        "avg": 8.486,
+        "p50": 8.536,
+        "p95": 9.564,
+        "min": 6.911,
+        "max": 9.819,
+        "samples": [
+          8.616,
+          7.796,
+          8.267,
+          9.763,
+          8.563,
+          9.041,
+          8.651,
+          9.819,
+          8.134,
+          8.93,
+          8.669,
+          8.073,
+          8.51,
+          8.322,
+          9.074,
+          8.945,
+          8.982,
+          8.432,
+          8.562,
+          8.87,
+          8.008,
+          7.357,
+          9.321,
+          8.387,
+          7.758,
+          7.504,
+          8.165,
+          7.971,
+          9.171,
+          6.911
+        ]
+      }
+    },
+    "aggregate": {
+      "group": "聚合查询（明细实时聚合 vs 日汇总表预统计）",
+      "engine": "H2 2.3.232 (2024-08-11)",
+      "dataset": {
+        "rows": 50000,
+        "days": 7,
+        "visitors": 2000,
+        "members": 1000,
+        "pv_day": 7142,
+        "uv_day": 2000,
+        "dau_day": 800,
+        "pv_week": 50000,
+        "uv_week": 2000,
+        "dau_week": 800
+      },
+      "iterations": 15,
+      "warmup": 3,
+      "detail_day_ms": {
+        "count": 15,
+        "avg": 10.251,
+        "p50": 10.662,
+        "p95": 13.003,
+        "min": 6.582,
+        "max": 13.351,
+        "samples": [
+          13.351,
+          10.662,
+          12.853,
+          11.326,
+          11.856,
+          11.742,
+          9.951,
+          8.077,
+          7.97,
+          10.129,
+          9.352,
+          12.036,
+          10.771,
+          7.103,
+          6.582
+        ]
+      },
+      "daily_day_ms": {
+        "count": 15,
+        "avg": 0.223,
+        "p50": 0.209,
+        "p95": 0.367,
+        "min": 0.143,
+        "max": 0.511,
+        "samples": [
+          0.511,
+          0.305,
+          0.215,
+          0.148,
+          0.145,
+          0.143,
+          0.237,
+          0.237,
+          0.19,
+          0.178,
+          0.224,
+          0.208,
+          0.209,
+          0.213,
+          0.183
+        ]
+      },
+      "detail_week_ms": {
+        "count": 15,
+        "avg": 32.274,
+        "p50": 29.788,
+        "p95": 43.903,
+        "min": 25.024,
+        "max": 44.796,
+        "samples": [
+          44.796,
+          36.648,
+          37.77,
+          26.11,
+          43.521,
+          27.206,
+          29.788,
+          25.169,
+          28.014,
+          25.166,
+          25.024,
+          32.638,
+          38.249,
+          36.649,
+          27.36
+        ]
+      },
+      "daily_week_ms": {
+        "count": 15,
+        "avg": 0.228,
+        "p50": 0.174,
+        "p95": 0.452,
+        "min": 0.113,
+        "max": 0.533,
+        "samples": [
+          0.174,
+          0.135,
+          0.13,
+          0.113,
+          0.121,
+          0.129,
+          0.23,
+          0.358,
+          0.417,
+          0.138,
+          0.372,
+          0.147,
+          0.223,
+          0.533,
+          0.198
+        ]
+      }
+    },
+    "faq": {
+      "group": "FAQ 缓存（未命中 vs 命中）",
+      "cache_backend": "MemoryCache (知识服务进程内)",
+      "cleared_keys": 0,
+      "questions_count": 5,
+      "hit_repeats": 5,
+      "questions": [
+        {
+          "question": "晴湾住院医疗险基础版的等待期是多少天？",
+          "strategy": "DIRECT",
+          "miss_ms": 207.893,
+          "hit_ms_avg": 30.629,
+          "miss_cache_hit": false,
+          "hit_all_cache_hit": true
+        },
+        {
+          "question": "峰岚重大疾病保险的等待期是多少天？",
+          "strategy": "DIRECT",
+          "miss_ms": 27.547,
+          "hit_ms_avg": 30.235,
+          "miss_cache_hit": false,
+          "hit_all_cache_hit": true
+        },
+        {
+          "question": "微风意外伤害保险基础版的免赔额是多少元？",
+          "strategy": "DIRECT",
+          "miss_ms": 35.31,
+          "hit_ms_avg": 31.699,
+          "miss_cache_hit": false,
+          "hit_all_cache_hit": true
+        },
+        {
+          "question": "对比晴湾住院医疗险和峰岚重大疾病保险的等待期，哪个更长？",
+          "strategy": "DECOMPOSE",
+          "miss_ms": 34.494,
+          "hit_ms_avg": 27.28,
+          "miss_cache_hit": false,
+          "hit_all_cache_hit": true
+        },
+        {
+          "question": "保险理赔的一般流程是什么？",
+          "strategy": "STEP_BACK",
+          "miss_ms": 24.72,
+          "hit_ms_avg": 23.473,
+          "miss_cache_hit": false,
+          "hit_all_cache_hit": true
+        }
+      ],
+      "miss_ms": {
+        "count": 5,
+        "avg": 65.993,
+        "p50": 34.494,
+        "p95": 173.376,
+        "min": 24.72,
+        "max": 207.893,
+        "samples": [
+          207.893,
+          27.547,
+          35.31,
+          34.494,
+          24.72
+        ]
+      },
+      "hit_ms": {
+        "count": 25,
+        "avg": 28.663,
+        "p50": 29.066,
+        "p95": 35.552,
+        "min": 19.844,
+        "max": 40.448,
+        "samples": [
+          35.835,
+          33.617,
+          40.448,
+          19.844,
+          23.402,
+          28.304,
+          33.064,
+          27.373,
+          31.092,
+          31.342,
+          34.42,
+          32.198,
+          28.275,
+          33.504,
+          30.097,
+          30.145,
+          26.866,
+          25.021,
+          29.066,
+          25.301,
+          21.824,
+          19.867,
+          22.794,
+          21.578,
+          31.3
+        ]
+      },
+      "speedup_avg": 2.3,
+      "samples": [
+        {
+          "question": "晴湾住院医疗险基础版的等待期是多少天？",
+          "strategy": "DIRECT",
+          "miss_ms": 207.893,
+          "hit_ms_avg": 30.629,
+          "miss_cache_hit": false,
+          "hit_all_cache_hit": true
+        },
+        {
+          "question": "峰岚重大疾病保险的等待期是多少天？",
+          "strategy": "DIRECT",
+          "miss_ms": 27.547,
+          "hit_ms_avg": 30.235,
+          "miss_cache_hit": false,
+          "hit_all_cache_hit": true
+        },
+        {
+          "question": "微风意外伤害保险基础版的免赔额是多少元？",
+          "strategy": "DIRECT",
+          "miss_ms": 35.31,
+          "hit_ms_avg": 31.699,
+          "miss_cache_hit": false,
+          "hit_all_cache_hit": true
+        },
+        {
+          "question": "对比晴湾住院医疗险和峰岚重大疾病保险的等待期，哪个更长？",
+          "strategy": "DECOMPOSE",
+          "miss_ms": 34.494,
+          "hit_ms_avg": 27.28,
+          "miss_cache_hit": false,
+          "hit_all_cache_hit": true
+        },
+        {
+          "question": "保险理赔的一般流程是什么？",
+          "strategy": "STEP_BACK",
+          "miss_ms": 24.72,
+          "hit_ms_avg": 23.473,
+          "miss_cache_hit": false,
+          "hit_all_cache_hit": true
+        }
+      ]
+    }
+  }
 }

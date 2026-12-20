@@ -13,6 +13,7 @@ import sys
 import time
 import psutil
 import urllib.request
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
@@ -26,6 +27,44 @@ BACKEND_JAVA_SERVICES = (
 )
 GATEWAY_JAR = "platform/gateway/target/gateway.jar"
 PYTHON_SERVICES = ((8181, "advisor:app"), (8182, "knowledge_service:app"))
+
+XXL_JOB_SQL_URL = (
+    "https://raw.githubusercontent.com/xuxueli/xxl-job/2.4.1/doc/db/tables_xxl_job.sql"
+)
+XXL_JOB_SQL_SHA256 = "f495e8a258111af4f79befad3c70256d656952cf56e64bd5db69494bf1fdcf36"
+ALLOWED_XXL_JOB_SQL = {XXL_JOB_SQL_URL: XXL_JOB_SQL_SHA256}
+
+
+def validate_xxl_job_sql_url(url):
+    """只允许下载固定版本的 XXL-JOB 初始化脚本，防止 SSRF 与内容篡改。"""
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != "raw.githubusercontent.com"
+        or parsed.path != "/xuxueli/xxl-job/2.4.1/doc/db/tables_xxl_job.sql"
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise SystemExit("XXL-JOB 初始化脚本地址不在允许列表")
+    expected = ALLOWED_XXL_JOB_SQL.get(url)
+    if expected is None:
+        raise SystemExit("XXL-JOB 初始化脚本地址不在允许列表")
+    return expected
+
+
+def download_xxl_job_sql():
+    expected = validate_xxl_job_sql_url(XXL_JOB_SQL_URL)
+    request = urllib.request.Request(
+        XXL_JOB_SQL_URL,
+        headers={"User-Agent": "tiantian-insure-bootstrap"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        if response.geturl() != XXL_JOB_SQL_URL:
+            raise SystemExit("XXL-JOB 初始化脚本重定向到非允许地址")
+        raw = response.read()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise SystemExit("XXL-JOB 初始化脚本校验失败")
+    return raw
 
 
 def compose(env, *args):
@@ -79,13 +118,7 @@ def infrastructure(env, full):
         env[name] = path.read_text(encoding="utf8").strip()
     init = RUNTIME / "init.sql"
     if not init.exists():
-        url = "https://raw.githubusercontent.com/xuxueli/xxl-job/2.4.1/doc/db/tables_xxl_job.sql"
-        raw = urllib.request.urlopen(url, timeout=30).read()
-        if (
-            hashlib.sha256(raw).hexdigest()
-            != "f495e8a258111af4f79befad3c70256d656952cf56e64bd5db69494bf1fdcf36"
-        ):
-            raise SystemExit("XXL-JOB 初始化脚本校验失败")
+        raw = download_xxl_job_sql()
         # 固定执行器地址让容器内的调度器能够访问宿主机上的执行器。
         init.write_bytes(
             raw

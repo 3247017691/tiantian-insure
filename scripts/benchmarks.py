@@ -1,0 +1,1118 @@
+"""可复现的本机性能基准脚本。
+
+默认在本地无 Docker 栈（H2 内存库 + 本地调度器 + 进程内 FAQ 缓存）上运行，
+也可通过 ``--full`` 指定全栈环境（MySQL + RabbitMQ + Redis）。脚本自动启动
+未运行的 ``scripts/start.py``（可用 ``--no-start`` 复用已启动的栈），并把三组
+对比数据写入 ``site/data/benchmarks.json``（供工作台报告视图读取）和
+``docs/benchmarks.md``（仓库固化报告）。所有数据均为本机单机实测，非生产压测。
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import math
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import httpx
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / ".runtime"
+
+GROUP_ORDER = "投保受理（同步入库 vs 异步受理）"
+GROUP_AGGREGATE = "聚合查询（明细实时聚合 vs 日汇总表预统计）"
+GROUP_FAQ = "FAQ 缓存（未命中 vs 命中）"
+
+FAQ_QUESTIONS = [
+    "晴湾住院医疗险基础版的等待期是多少天？",
+    "峰岚重大疾病保险的等待期是多少天？",
+    "微风意外伤害保险基础版的免赔额是多少元？",
+    "对比晴湾住院医疗险和峰岚重大疾病保险的等待期，哪个更长？",
+    "保险理赔的一般流程是什么？",
+]
+ORDER_PAYLOAD = {
+    "product": "harbor",
+    "planId": "harbor-basic",
+    "age": 28,
+    "amount": 300000,
+}
+CLASS_PATH_SEP = os.pathsep
+
+
+def _round(value, digits=3):
+    number = round(float(value), digits)
+    return 0.0 if number == 0 else number
+
+
+def percentile(sorted_values, p):
+    """Linear-interpolation percentile over an already sorted list."""
+    if not sorted_values:
+        return None
+    if len(sorted_values) == 1:
+        return float(sorted_values[0])
+    rank = (len(sorted_values) - 1) * p
+    lower = math.floor(rank)
+    upper = math.ceil(rank)
+    if lower == upper:
+        return float(sorted_values[lower])
+    weight = rank - lower
+    return float(sorted_values[lower] * (1 - weight) + sorted_values[upper] * weight)
+
+
+def summarize(samples):
+    values = [max(0.0, float(value)) for value in samples]
+    if not values:
+        raise ValueError("至少需要一个样本")
+    ordered = sorted(values)
+    return {
+        "count": len(values),
+        "avg": _round(sum(values) / len(values)),
+        "p50": _round(percentile(ordered, 0.50)),
+        "p95": _round(percentile(ordered, 0.95)),
+        "min": _round(ordered[0]),
+        "max": _round(ordered[-1]),
+        "samples": [_round(value) for value in values],
+    }
+
+
+def _java_version():
+    try:
+        java = shutil.which("java") or "java"
+        completed = subprocess.run(
+            [java, "-version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+        text = (completed.stderr or completed.stdout or "").strip().splitlines()
+        if text:
+            first = text[0]
+            if 'version "' in first:
+                return first.split('version "', 1)[1].split('"', 1)[0]
+            return first.strip()
+    except Exception:
+        pass
+    return "unknown"
+
+
+def environment_info(full):
+    import psutil
+
+    memory_gb = _round(psutil.virtual_memory().total / (1024**3), 1)
+    return {
+        "mode": "full" if full else "local",
+        "mode_label": (
+            "全栈 MySQL + RabbitMQ + Redis"
+            if full
+            else "本地 H2 内存库 + 本地调度器 + 进程内缓存"
+        ),
+        "date": datetime.now().strftime("%Y-%m-%d"),
+        "os": platform.platform(),
+        "machine": platform.machine(),
+        "python": platform.python_version(),
+        "java": _java_version(),
+        "cpu_count": os.cpu_count() or 0,
+        "memory_gb": memory_gb,
+        "order_backend": (
+            "MySQL 8.4.8 + RabbitMQ (tiantian.apply)"
+            if full
+            else "H2 in-memory + LocalOrderDispatcher (JVM 调度器)"
+        ),
+        "faq_cache_backend": (
+            "Redis (tti:faq:*)" if full else "MemoryCache (知识服务进程内)"
+        ),
+        "single_machine": True,
+    }
+
+
+_MAVEN_REPO_CACHE = None
+
+
+def _maven_local_repo():
+    global _MAVEN_REPO_CACHE
+    if _MAVEN_REPO_CACHE is not None:
+        return _MAVEN_REPO_CACHE
+    candidates = []
+    mvn = shutil.which("mvn") or shutil.which("mvn.cmd")
+    if mvn:
+        try:
+            completed = subprocess.run(
+                [
+                    mvn,
+                    "-q",
+                    "help:evaluate",
+                    "-Dexpression=settings.localRepository",
+                    "-DforceStdout",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            if completed.returncode == 0:
+                lines = [
+                    line.strip()
+                    for line in completed.stdout.splitlines()
+                    if line.strip() and "INFO" not in line and not line.strip().startswith("[")
+                ]
+                if lines:
+                    candidates.append(Path(lines[-1]))
+        except Exception:
+            pass
+    candidates.append(Path.home() / ".m2" / "repository")
+    for candidate in candidates:
+        if candidate.is_dir():
+            _MAVEN_REPO_CACHE = candidate
+            return candidate
+    _MAVEN_REPO_CACHE = candidates[-1]
+    return _MAVEN_REPO_CACHE
+
+
+def _dependency_jar(kind, extract_dir):
+    env_name = {"h2": "H2_JAR", "mysql": "MYSQL_JDBC_JAR"}[kind]
+    explicit = os.environ.get(env_name)
+    if explicit and Path(explicit).is_file():
+        return Path(explicit)
+    fat_jar = ROOT / "platform" / "insurance" / "target" / "insurance.jar"
+    if fat_jar.is_file():
+        pattern = "h2-*.jar" if kind == "h2" else "mysql-connector*.jar"
+        with zipfile.ZipFile(fat_jar) as archive:
+            for name in archive.namelist():
+                if name.startswith("BOOT-INF/lib/") and fnmatch.fnmatch(
+                    Path(name).name, pattern
+                ):
+                    target = Path(extract_dir) / Path(name).name
+                    target.write_bytes(archive.read(name))
+                    return target
+    repository = _maven_local_repo()
+    if kind == "h2":
+        candidates = sorted(
+            (repository / "com" / "h2database" / "h2").glob("*/h2-*.jar")
+        )
+    else:
+        candidates = [
+            path
+            for path in sorted(
+                (repository / "com" / "mysql" / "mysql-connector-j").glob(
+                    "*/mysql-connector-j-*.jar"
+                )
+            )
+            if not path.name.endswith("-sources.jar")
+        ] + sorted(
+            (repository / "mysql" / "mysql-connector-java").glob(
+                "*/mysql-connector-java-*.jar"
+            )
+        )
+    if candidates:
+        return candidates[-1]
+    raise RuntimeError(
+        f"找不到 {kind} JDBC 驱动：请先构建 platform/insurance/target/insurance.jar"
+        f"（mvn -B -f platform/pom.xml -DskipTests package）或设置 {env_name}"
+    )
+
+
+def run_aggregate_helper(dataset, iterations, warmup, full, timeout=300):
+    """编译并运行 scripts/BenchmarkSql.java，返回其 JSON 结果。"""
+    javac = shutil.which("javac")
+    java = shutil.which("java")
+    if not javac or not java:
+        raise RuntimeError("聚合基准需要本机 JDK（javac/java）")
+    with tempfile.TemporaryDirectory(prefix="tti-benchmark-") as tmp:
+        tmp_path = Path(tmp)
+        kind = "mysql" if full else "h2"
+        jar = _dependency_jar(kind, tmp_path)
+        classes = tmp_path / "classes"
+        classes.mkdir()
+        source = ROOT / "scripts" / "BenchmarkSql.java"
+        compile_cmd = [
+            javac,
+            "-encoding",
+            "UTF-8",
+            "-cp",
+            str(jar),
+            "-d",
+            str(classes),
+            str(source),
+        ]
+        compiled = subprocess.run(
+            compile_cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
+        if compiled.returncode != 0:
+            raise RuntimeError("编译 BenchmarkSql.java 失败: " + compiled.stderr.strip())
+        if full:
+            password = os.environ.get("STACK_PASSWORD")
+            if not password:
+                password_file = RUNTIME / "STACK_PASSWORD"
+                if password_file.is_file():
+                    password = password_file.read_text(encoding="utf8").strip()
+            if not password:
+                raise RuntimeError(
+                    "--full 模式查询 MySQL 需要 STACK_PASSWORD 或 .runtime/STACK_PASSWORD"
+                )
+            jdbc_url = (
+                "jdbc:mysql://127.0.0.1:23306/tiantian"
+                "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai"
+            )
+            user = "tiantian"
+            schema_args = []
+        else:
+            password = ""
+            jdbc_url = (
+                "jdbc:h2:mem:tti_benchmark;MODE=MySQL;"
+                "DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;QUERY_CACHE_SIZE=0"
+            )
+            user = "sa"
+            schema_args = [
+                "--schema",
+                str(ROOT / "platform" / "insurance" / "src" / "main" / "resources" / "schema.sql"),
+            ]
+        run_cmd = [
+            java,
+            "-cp",
+            f"{classes}{CLASS_PATH_SEP}{jar}",
+            "BenchmarkSql",
+            "--url",
+            jdbc_url,
+            "--user",
+            user,
+            "--password",
+            password,
+            "--rows",
+            str(dataset),
+            "--iterations",
+            str(iterations),
+            "--warmup",
+            str(warmup),
+            *schema_args,
+        ]
+        completed = subprocess.run(
+            run_cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        if completed.returncode != 0:
+            raise RuntimeError(
+                "聚合基准执行失败:\n"
+                + (completed.stderr or completed.stdout or "").strip()[-2000:]
+            )
+        lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+        if not lines:
+            raise RuntimeError("聚合基准未输出结果")
+        try:
+            return json.loads(lines[-1])
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("聚合基准输出不是合法 JSON: " + lines[-1][:500]) from exc
+
+
+def benchmark_order(base_url, iterations, warmup, full):
+    case_label = (
+        f"n={iterations} · RabbitMQ 异步受理 · 本机回环"
+        if full
+        else f"n={iterations} · 本地 H2 + JVM 调度器 · 本机回环"
+    )
+    polling_ms = 2
+    timeout = httpx.Timeout(90.0 if full else 30.0, connect=10.0)
+    submit_samples = []
+    total_samples = []
+    increment_samples = []
+    with httpx.Client(trust_env=False, timeout=timeout) as client:
+        for index in range(iterations + warmup):
+            visitor = str(uuid.uuid4())
+            key = str(uuid.uuid4())
+            headers = {"X-Visitor": visitor, "Idempotency-Key": key}
+            start = time.perf_counter()
+            response = client.post(
+                f"{base_url}/api/orders", headers=headers, json=ORDER_PAYLOAD
+            )
+            if response.status_code != 202:
+                raise RuntimeError(
+                    f"下单基准失败: HTTP {response.status_code} {response.text[:300]}"
+                )
+            submitted = time.perf_counter()
+            order = response.json()
+            order_id = order.get("id")
+            if not order_id:
+                raise RuntimeError("下单响应缺少 id")
+            state = order.get("state")
+            deadline = time.perf_counter() + (30 if full else 10)
+            while state != "PENDING":
+                if time.perf_counter() > deadline:
+                    raise RuntimeError(f"等待投保单 {order_id} 进入 PENDING 超时（当前 {state}）")
+                time.sleep(polling_ms / 1000.0)
+                listing = client.get(
+                    f"{base_url}/api/orders", headers={"X-Visitor": visitor}
+                )
+                if listing.status_code != 200:
+                    raise RuntimeError(
+                        f"轮询投保单失败: HTTP {listing.status_code} {listing.text[:300]}"
+                    )
+                matched = next(
+                    (row for row in listing.json() if row.get("id") == order_id), None
+                )
+                if matched is None:
+                    raise RuntimeError(f"轮询未找到投保单 {order_id}")
+                state = matched.get("state")
+                if state in {"CLOSED", "ISSUED", "UNDERWRITING_REVIEW"}:
+                    raise RuntimeError(f"投保单 {order_id} 未进入 PENDING 而变为 {state}")
+            accepted = time.perf_counter()
+            if index >= warmup:
+                submit_samples.append((submitted - start) * 1000.0)
+                total_samples.append((accepted - start) * 1000.0)
+                increment_samples.append(max(0.0, (accepted - submitted) * 1000.0))
+    submit = summarize(submit_samples)
+    total = summarize(total_samples)
+    increment = summarize(increment_samples)
+    details = {
+        "group": GROUP_ORDER,
+        "iterations": iterations,
+        "warmup": warmup,
+        "poll_interval_ms": polling_ms,
+        "queue_backend": (
+            "RabbitMQ (tiantian.apply)" if full else "LocalOrderDispatcher (JVM 调度器)"
+        ),
+        "submit_ms": submit,
+        "accept_total_ms": total,
+        "accept_increment_ms": increment,
+    }
+    rows = []
+    for name, stats, note in (
+        (
+            "同步入库（POST /api/orders 同步写库返回）",
+            submit,
+            "含 HTTP 回环、幂等锁、试算与锁价快照同步写库",
+        ),
+        (
+            "异步受理（提交→PENDING，含队列/调度器消费）",
+            total,
+            "含同步写库与异步受理全流程",
+        ),
+        (
+            "异步受理增量（提交响应→PENDING）",
+            increment,
+            f"轮询间隔 {polling_ms} ms，含轮询开销",
+        ),
+    ):
+        for metric in ("P50", "P95"):
+            rows.append(
+                {
+                    "group": GROUP_ORDER,
+                    "name": name,
+                    "case": case_label,
+                    "metric": metric,
+                    "value": stats[metric.lower()],
+                    "unit": "ms",
+                    "note": note,
+                }
+            )
+    return details, rows
+
+
+def benchmark_aggregate(dataset, iterations, warmup, full):
+    raw = run_aggregate_helper(dataset, iterations, warmup, full)
+    if not isinstance(raw, dict) or "samples" not in raw or "dataset" not in raw:
+        raise RuntimeError("聚合基准 JSON 结构不完整")
+    samples = raw["samples"]
+    expected = ("detail_day_ms", "daily_day_ms", "detail_week_ms", "daily_week_ms")
+    for key in expected:
+        if key not in samples or not isinstance(samples[key], list):
+            raise RuntimeError(f"聚合基准缺少样本 {key}")
+    stats = {key: summarize(samples[key]) for key in expected}
+    engine = str(raw.get("engine") or ("MySQL" if full else "H2"))
+    dataset_info = raw["dataset"]
+    details = {
+        "group": GROUP_AGGREGATE,
+        "engine": engine,
+        "dataset": dataset_info,
+        "iterations": iterations,
+        "warmup": warmup,
+        "detail_day_ms": stats["detail_day_ms"],
+        "daily_day_ms": stats["daily_day_ms"],
+        "detail_week_ms": stats["detail_week_ms"],
+        "daily_week_ms": stats["daily_week_ms"],
+    }
+    case_label = (
+        f"n={iterations} · {dataset_info['rows']} 条明细 / {dataset_info['days']} 天 · {engine}"
+    )
+    rows = []
+    for name, key, note in (
+        (
+            "明细实时聚合（visit 单日 PV/UV/DAU）",
+            "detail_day_ms",
+            "扫描 visit 明细表 COUNT(*) 与 COUNT(DISTINCT visitor/member_id)",
+        ),
+        (
+            "日汇总表查询（daily 单日）",
+            "daily_day_ms",
+            "预统计日汇总表单日点查",
+        ),
+        (
+            "明细实时聚合（visit 近 7 日分组）",
+            "detail_week_ms",
+            "visit 明细近 7 日 GROUP BY 实时聚合",
+        ),
+        (
+            "日汇总表查询（daily 近 7 日看板）",
+            "daily_week_ms",
+            "与 GET /api/metrics 相同的日汇总看板查询",
+        ),
+    ):
+        for metric in ("P50", "P95"):
+            rows.append(
+                {
+                    "group": GROUP_AGGREGATE,
+                    "name": name,
+                    "case": case_label,
+                    "metric": metric,
+                    "value": stats[key][metric.lower()],
+                    "unit": "ms",
+                    "note": note,
+                }
+            )
+    return details, rows
+
+
+def _clear_redis_faq_cache():
+    password = os.environ.get("STACK_PASSWORD")
+    if not password:
+        password_file = RUNTIME / "STACK_PASSWORD"
+        if password_file.is_file():
+            password = password_file.read_text(encoding="utf8").strip()
+    if not password:
+        raise RuntimeError("--full 模式清除 Redis 缓存需要 STACK_PASSWORD 或 .runtime/STACK_PASSWORD")
+    try:
+        import redis as redis_lib
+    except ImportError as exc:
+        raise RuntimeError("--full 模式需要 redis Python 包（agent/requirements.txt）") from exc
+    client = redis_lib.Redis(
+        host="127.0.0.1", port=26379, password=password, socket_connect_timeout=5
+    )
+    client.ping()
+    keys = list(client.scan_iter(match="tti:faq:*"))
+    if keys:
+        client.delete(*keys)
+    return len(keys)
+
+
+def benchmark_faq(base_url, questions, hit_repeats, full):
+    cleared = 0
+    if full:
+        cleared = _clear_redis_faq_cache()
+    miss_samples = []
+    hit_samples = []
+    per_question = []
+    timeout = httpx.Timeout(300.0 if full else 60.0, connect=10.0)
+    with httpx.Client(trust_env=False, timeout=timeout) as client:
+        for question in questions:
+            visitor = str(uuid.uuid4())
+            headers = {"X-Visitor": visitor}
+            start = time.perf_counter()
+            response = client.post(
+                f"{base_url}/api/chat", headers=headers, json={"text": question}
+            )
+            miss_ms = (time.perf_counter() - start) * 1000.0
+            if response.status_code != 200:
+                raise RuntimeError(
+                    f"FAQ 未命中请求失败: HTTP {response.status_code} {response.text[:300]}"
+                )
+            payload = response.json()
+            if payload.get("route") != "knowledge" or not payload.get("sources"):
+                raise RuntimeError(
+                    f"FAQ 基准问题未走知识路由: {question} -> {payload.get('route')}"
+                )
+            if payload.get("strategy") is None:
+                raise RuntimeError(f"FAQ 响应缺少 strategy 字段: {question}")
+            if payload.get("cache_hit") is not False:
+                raise RuntimeError(
+                    "FAQ 缓存未命中校验失败：首次请求 cache_hit 并非 false（缓存可能已预热）。"
+                    "本地模式请先重启本地栈或使用脚本自动启动的全新本地栈；完整模式会先清理 Redis。"
+                    f" 问题：{question}"
+                )
+            miss_answer = payload.get("answer")
+            miss_sources = payload.get("sources")
+            miss_samples.append(miss_ms)
+            hits = []
+            for _ in range(hit_repeats):
+                start = time.perf_counter()
+                again = client.post(
+                    f"{base_url}/api/chat", headers=headers, json={"text": question}
+                )
+                hit_ms = (time.perf_counter() - start) * 1000.0
+                if again.status_code != 200:
+                    raise RuntimeError(
+                        f"FAQ 缓存命中请求失败: HTTP {again.status_code} {again.text[:300]}"
+                    )
+                hit_payload = again.json()
+                if hit_payload.get("route") != "knowledge" or not hit_payload.get("sources"):
+                    raise RuntimeError(f"FAQ 命中请求未走知识路由: {question}")
+                if hit_payload.get("cache_hit") is not True:
+                    raise RuntimeError(
+                        f"FAQ 缓存命中校验失败：重复请求 cache_hit 并非 true。问题：{question}"
+                    )
+                if (
+                    hit_payload.get("answer") != miss_answer
+                    or hit_payload.get("sources") != miss_sources
+                ):
+                    raise RuntimeError(f"FAQ 缓存命中返回内容与未命中不一致: {question}")
+                hits.append(hit_ms)
+            hit_samples.extend(hits)
+            per_question.append(
+                {
+                    "question": question,
+                    "strategy": payload.get("strategy"),
+                    "miss_ms": _round(miss_ms),
+                    "hit_ms_avg": _round(sum(hits) / len(hits)),
+                    "miss_cache_hit": False,
+                    "hit_all_cache_hit": True,
+                }
+            )
+    miss = summarize(miss_samples)
+    hit = summarize(hit_samples)
+    speedup = _round(miss["avg"] / hit["avg"], 2) if hit["avg"] > 0 else None
+    details = {
+        "group": GROUP_FAQ,
+        "cache_backend": "Redis (tti:faq:*)" if full else "MemoryCache (知识服务进程内)",
+        "cleared_keys": cleared,
+        "questions_count": len(questions),
+        "hit_repeats": hit_repeats,
+        "questions": per_question,
+        "miss_ms": miss,
+        "hit_ms": hit,
+        "speedup_avg": speedup,
+        "samples": per_question,
+    }
+    case_label = (
+        f"n={len(questions)} 题 × 命中 {hit_repeats} 次 · "
+        + ("Redis" if full else "MemoryCache")
+        + " · 经网关 /api/chat"
+    )
+    rows = []
+    for name, stats, note in (
+        (
+            "FAQ 缓存未命中（/api/chat 端到端）",
+            miss,
+            "首次请求断言 cache_hit=false，经网关/助手/A2A 检索生成",
+        ),
+        (
+            "FAQ 缓存命中（/api/chat 端到端）",
+            hit,
+            "重复请求断言 cache_hit=true 且回答与出处一致",
+        ),
+    ):
+        for metric in ("P50", "P95"):
+            rows.append(
+                {
+                    "group": GROUP_FAQ,
+                    "name": name,
+                    "case": case_label,
+                    "metric": metric,
+                    "value": stats[metric.lower()],
+                    "unit": "ms",
+                    "note": note,
+                }
+            )
+    if speedup is not None:
+        rows.append(
+            {
+                "group": GROUP_FAQ,
+                "name": "平均提速（未命中均值 / 命中均值）",
+                "case": case_label,
+                "metric": "平均",
+                "value": speedup,
+                "unit": "x",
+                "note": "同一问题首次未命中与重复命中的平均延迟比",
+            }
+        )
+    return details, rows
+
+
+class StackManager:
+    """按需启动 scripts/start.py，并在脚本结束时清理它拉起的进程树。"""
+
+    def __init__(self, base_url, full, no_start, skip_build):
+        self.base_url = base_url.rstrip("/")
+        self.full = full
+        self.no_start = no_start
+        self.skip_build = skip_build
+        self.process = None
+        self.log_handle = None
+        self.log_path = RUNTIME / "benchmarks-stack.log"
+
+    def _http_ready(self):
+        try:
+            response = httpx.get(
+                f"{self.base_url}/api/products",
+                trust_env=False,
+                timeout=2.0,
+            )
+            return response.status_code == 200
+        except Exception:
+            return False
+
+    def _log_text(self):
+        if not self.log_path.is_file():
+            return ""
+        try:
+            return self.log_path.read_text(encoding="utf8", errors="replace")
+        except OSError:
+            return ""
+
+    def ensure(self):
+        if self.no_start:
+            return
+        if self._http_ready():
+            return
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        command = [sys.executable, str(ROOT / "scripts" / "start.py")]
+        if self.full:
+            command.append("--full")
+        if self.skip_build:
+            command.append("--skip-build")
+        env = dict(os.environ, PYTHONUTF8="1")
+        self.log_handle = open(self.log_path, "w", encoding="utf8")
+        self.process = subprocess.Popen(
+            command,
+            cwd=ROOT,
+            env=env,
+            stdout=self.log_handle,
+            stderr=subprocess.STDOUT,
+        )
+        deadline = time.time() + 900
+        while time.time() < deadline:
+            if self.process.poll() is not None:
+                tail = self._log_text()[-4000:]
+                self.stop()
+                raise RuntimeError(
+                    f"启动测试栈失败（退出码 {self.process.returncode if self.process else '?'}）:\n{tail}"
+                )
+            if "已就绪" in self._log_text() and self._http_ready():
+                return
+            time.sleep(1)
+        self.stop()
+        raise RuntimeError("启动测试栈超时，日志见 .runtime/benchmarks-stack.log")
+
+    def stop(self):
+        process = self.process
+        if process is not None:
+            try:
+                import psutil
+
+                parent = psutil.Process(process.pid)
+                children = parent.children(recursive=True)
+                for child in children:
+                    try:
+                        child.terminate()
+                    except psutil.Error:
+                        pass
+                try:
+                    parent.terminate()
+                except psutil.Error:
+                    pass
+                _, alive = psutil.wait_procs([parent, *children], timeout=10)
+                for item in alive:
+                    try:
+                        item.kill()
+                    except psutil.Error:
+                        pass
+            except Exception:
+                pass
+            try:
+                process.wait(timeout=10)
+            except Exception:
+                try:
+                    process.kill()
+                except Exception:
+                    pass
+            self.process = None
+        if self.log_handle is not None:
+            try:
+                self.log_handle.close()
+            except Exception:
+                pass
+            self.log_handle = None
+
+
+def build_payload(args, environment, details, rows):
+    pieces = []
+    conditions = {
+        "local_single_machine": True,
+        "note": "本机单机实测，非生产压测；数据仅用于可复现对比。",
+    }
+    if "order" in details:
+        order = details["order"]
+        conditions.update(
+            order_iterations=order["iterations"],
+            order_warmup=order["warmup"],
+            order_poll_interval_ms=order["poll_interval_ms"],
+        )
+        pieces.append(
+            f"订单 {order['iterations']} 次迭代（预热 {order['warmup']}，轮询 {order['poll_interval_ms']} ms）"
+        )
+    if "aggregate" in details:
+        aggregate = details["aggregate"]
+        conditions.update(
+            aggregate_dataset_rows=aggregate["dataset"]["rows"],
+            aggregate_days=aggregate["dataset"]["days"],
+            aggregate_iterations=aggregate["iterations"],
+            aggregate_warmup=aggregate["warmup"],
+        )
+        pieces.append(
+            f"聚合基准 {aggregate['dataset']['rows']} 条明细 / {aggregate['dataset']['days']} 天 × "
+            f"{aggregate['iterations']} 次迭代（预热 {aggregate['warmup']}）"
+        )
+    if "faq" in details:
+        faq = details["faq"]
+        conditions.update(
+            faq_questions=faq["questions_count"],
+            faq_hit_repeats=faq["hit_repeats"],
+        )
+        pieces.append(
+            f"FAQ {faq['questions_count']} 题 × 命中重复 {faq['hit_repeats']} 次"
+        )
+    date = environment["date"]
+    note = (
+        f"本机单机实测（{date}，{environment['mode_label']}）："
+        + "；".join(pieces)
+        + "。仅用于可复现对比，不代表生产容量或线上 SLA。"
+    )
+    return {
+        "schema_version": 1,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "environment": environment,
+        "conditions": conditions,
+        "note": note,
+        "benchmarks": rows,
+        "details": details,
+    }
+
+
+def render_markdown(data):
+    env = data["environment"]
+    cond = data["conditions"]
+    details = data["details"]
+    lines = [
+        "# 本机性能基准实测",
+        "",
+        "> 本报告由 `scripts/benchmarks.py` 自动生成；所有数字均来自本机单机实测，非生产压测，仅用于可复现的工程对比。",
+        "",
+        "## 测试条件与环境",
+        "",
+        f"- 生成时间：`{data['generated_at']}`",
+        f"- 实测日期：{env['date']}（本机单机）",
+        f"- 运行模式：{env['mode_label']}",
+        f"- 操作系统：{env['os']}（{env['machine']}）",
+        f"- 运行时：Python {env['python']}，Java {env['java']}，CPU {env['cpu_count']} 逻辑核，内存约 {env['memory_gb']} GB",
+        f"- 订单受理后端：{env['order_backend']}",
+        f"- FAQ 缓存后端：{env['faq_cache_backend']}",
+        f"- 条件说明：{cond['note']}",
+    ]
+    if "order" in details:
+        lines.append(
+            f"- 订单基准：{details['order']['iterations']} 次迭代，预热 {details['order']['warmup']} 次，"
+            f"轮询间隔 {details['order']['poll_interval_ms']} ms"
+        )
+    if "aggregate" in details:
+        ds = details["aggregate"]["dataset"]
+        lines.append(
+            f"- 聚合基准：{ds['rows']} 条合成访问明细 / {ds['days']} 天，"
+            f"{details['aggregate']['iterations']} 次迭代，预热 {details['aggregate']['warmup']} 次，"
+            f"引擎 {details['aggregate']['engine']}"
+        )
+        lines.append(
+            f"- 聚合数据集摘要：visitors={ds['visitors']}、members={ds['members']}、"
+            f"day pv/uv/dau={ds['pv_day']}/{ds['uv_day']}/{ds['dau_day']}、"
+            f"week pv/uv/dau={ds['pv_week']}/{ds['uv_week']}/{ds['dau_week']}"
+        )
+    if "faq" in details:
+        lines.append(
+            f"- FAQ 基准：{details['faq']['questions_count']} 道题，命中重复 {details['faq']['hit_repeats']} 次"
+            + (f"，测量前清理 Redis 键 {details['faq']['cleared_keys']} 个" if env["mode"] == "full" else "")
+        )
+    lines += [
+        "",
+        "## 测量口径",
+        "",
+    ]
+    if "order" in details:
+        lines += [
+            "### 1. 同步入库 vs 异步受理",
+            "",
+            "经网关 `POST /api/orders` 提交虚构投保单：同步部分包含幂等锁、四步试算与锁价快照写库并立即返回 `QUEUED`；"
+            "随后轮询 `GET /api/orders` 直到状态变为 `PENDING`。表中「同步入库」为提交请求耗时，"
+            "「异步受理」为提交开始到观测到 `PENDING` 的总耗时，「异步受理增量」为提交响应返回到 `PENDING` 的差值。"
+            + ("全栈模式下异步受理由 RabbitMQ `tiantian.apply` 队列消费完成。" if env["mode"] == "full" else "本地模式由 `LocalOrderDispatcher` JVM 调度器完成异步受理。")
+            + "轮询本身会引入少量观测开销。",
+            "",
+        ]
+    if "aggregate" in details:
+        lines += [
+            "### 2. 明细实时聚合 vs 日汇总表预统计",
+            "",
+            f"使用与应用相同的 `schema.sql` 在 {details['aggregate']['engine']} 中写入 {details['aggregate']['dataset']['rows']} 条"
+            f"确定性合成访问事件（均匀分布在 {details['aggregate']['dataset']['days']} 个历史日期），先按日聚合写入 `daily`，"
+            "再分别测量单日与近 7 日的 `visit` 明细聚合 SQL 和 `daily` 预统计查询 SQL。"
+            + ("每次计时新建并关闭 PreparedStatement，同时将 H2 `QUERY_CACHE_SIZE` 设为 0，避免重复相同 SQL 命中结果缓存造成虚高；" if "H2" in details["aggregate"]["engine"] else "每次计时新建并关闭 PreparedStatement，避免连接/语句缓存造成虚高；")
+            + "重复执行取分布，预热后计时。",
+            "",
+        ]
+    if "faq" in details:
+        lines += [
+            "### 3. FAQ 缓存未命中 vs 命中",
+            "",
+            "经网关 `POST /api/chat` 对每道问题发起首次请求，断言响应 `route=knowledge`、带 `strategy` 且 `cache_hit=false`；"
+            "随后重复同一问题并断言 `cache_hit=true` 且回答与出处一致。首次与命中均记录端到端 HTTP 延迟；"
+            "本地模式使用知识服务进程内 `MemoryCache` 并依赖全新启动的测试栈保证冷缓存，完整模式测量前清理 Redis `tti:faq:*` 键。",
+            "",
+        ]
+    lines += [
+        "## 基准结果",
+        "",
+        "| 分组 | 基准项 | 场景 | 指标 | 数值 | 单位 | 说明 |",
+        "| --- | --- | --- | --- | ---: | --- | --- |",
+    ]
+    for row in data["benchmarks"]:
+        lines.append(
+            f"| {row['group']} | {row['name']} | {row['case']} | {row['metric']} | "
+            f"{row['value']} | {row['unit']} | {row['note']} |"
+        )
+
+    if "order" in details:
+        order = details["order"]
+        lines += [
+            "",
+            "### 订单受理明细统计（ms）",
+            "",
+            "| 指标 | 样本数 | 平均 | P50 | P95 | 最小 | 最大 |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for label, key in (
+            ("同步入库", "submit_ms"),
+            ("异步受理总耗时", "accept_total_ms"),
+            ("异步受理增量", "accept_increment_ms"),
+        ):
+            stats = order[key]
+            lines.append(
+                f"| {label} | {stats['count']} | {stats['avg']} | {stats['p50']} | {stats['p95']} | {stats['min']} | {stats['max']} |"
+            )
+    if "aggregate" in details:
+        aggregate = details["aggregate"]
+        lines += [
+            "",
+            "### 聚合查询明细统计（ms）",
+            "",
+            "| 指标 | 样本数 | 平均 | P50 | P95 | 最小 | 最大 |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for label, key in (
+            ("明细实时聚合（单日）", "detail_day_ms"),
+            ("日汇总表查询（单日）", "daily_day_ms"),
+            ("明细实时聚合（近 7 日）", "detail_week_ms"),
+            ("日汇总表查询（近 7 日）", "daily_week_ms"),
+        ):
+            stats = aggregate[key]
+            lines.append(
+                f"| {label} | {stats['count']} | {stats['avg']} | {stats['p50']} | {stats['p95']} | {stats['min']} | {stats['max']} |"
+            )
+    if "faq" in details:
+        faq = details["faq"]
+        lines += [
+            "",
+            "### FAQ 缓存明细统计（ms）",
+            "",
+            "| 指标 | 样本数 | 平均 | P50 | P95 | 最小 | 最大 |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for label, key in (("缓存未命中", "miss_ms"), ("缓存命中", "hit_ms")):
+            stats = faq[key]
+            lines.append(
+                f"| {label} | {stats['count']} | {stats['avg']} | {stats['p50']} | {stats['p95']} | {stats['min']} | {stats['max']} |"
+            )
+        if faq.get("speedup_avg") is not None:
+            lines += ["", f"平均提速：**{faq['speedup_avg']}×**（未命中平均 / 命中平均）。"]
+        lines += ["", "| 问题 | 策略 | 未命中(ms) | 命中平均(ms) |", "| --- | --- | ---: | ---: |"]
+        for item in faq["questions"]:
+            lines.append(
+                f"| {item['question']} | {item['strategy']} | {item['miss_ms']} | {item['hit_ms_avg']} |"
+            )
+
+    lines += [
+        "",
+        "## 复现方式",
+        "",
+        "```bash",
+        "# 本地无 Docker（自动构建/启动本地栈，测量后停止；已构建可加 --skip-build）",
+        "python scripts/benchmarks.py",
+        "# 复用已启动的本地栈",
+        "python scripts/benchmarks.py --no-start",
+        "# 全栈模式（需已启动 MySQL/RabbitMQ/Redis/Nacos 等全栈服务，或提供 --full 自动启动所需环境变量）",
+        "python scripts/benchmarks.py --full --skip-build --no-start",
+        "# 仅运行某一个分量（用于快速检查）",
+        "python scripts/benchmarks.py --aggregate-only --dataset 600 --aggregate-iterations 3",
+        "python scripts/benchmarks.py --http-only --no-start --url http://127.0.0.1:8180/",
+        "```",
+        "",
+        "## 边界说明",
+        "",
+        "- 以上均为本机单机、回环 HTTP 与合成明细数据测量，不是生产压测，也不能推导线上 SLA 或真实容量。",
+        "- 延迟受本机 CPU、内存、JDK/Python 版本、容器是否在 WSL 中运行以及后台负载影响；重复运行会得到相近但不完全一致的分布。",
+        "- `site/data/benchmarks.json` 与本报告由同一次运行生成，字段 `conditions`/`details` 保留完整样本与条件，便于复核。",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description=(
+            "可复现的本机性能基准：同步入库 vs 异步受理、明细聚合 vs 日汇总、FAQ 缓存未命中 vs 命中。"
+            "默认自动启动本地 H2 栈并写入 site/data/benchmarks.json 与 docs/benchmarks.md。"
+        )
+    )
+    parser.add_argument("--url", default="http://127.0.0.1:8180", help="网关地址（默认本地 8180）")
+    parser.add_argument("--full", action="store_true", help="全栈模式（MySQL + RabbitMQ + Redis）")
+    parser.add_argument("--no-start", action="store_true", help="不自动启动本地栈，复用已启动服务")
+    parser.add_argument("--skip-build", action="store_true", help="自动启动栈时跳过 Maven 构建")
+    parser.add_argument(
+        "--aggregate-only",
+        action="store_true",
+        help="仅运行数据库聚合对比（H2/MySQL），不启动应用栈",
+    )
+    parser.add_argument(
+        "--http-only",
+        action="store_true",
+        help="仅运行订单受理与 FAQ 缓存 HTTP 对比，跳过聚合基准",
+    )
+    parser.add_argument("--iterations", type=int, default=30, help="订单基准迭代次数（默认 30）")
+    parser.add_argument("--order-warmup", type=int, default=3, help="订单基准预热次数（默认 3）")
+    parser.add_argument("--dataset", type=int, default=50000, help="聚合基准明细行数（默认 50000）")
+    parser.add_argument(
+        "--aggregate-iterations", type=int, default=15, help="聚合查询每项迭代次数（默认 15）"
+    )
+    parser.add_argument(
+        "--aggregate-warmup", type=int, default=3, help="聚合查询预热次数（默认 3）"
+    )
+    parser.add_argument(
+        "--faq-questions",
+        type=int,
+        default=None,
+        help="FAQ 基准题数（默认本地 5 题、全栈 3 题）",
+    )
+    parser.add_argument(
+        "--faq-hit-repeats", type=int, default=5, help="FAQ 命中每题重复次数（默认 5）"
+    )
+    parser.add_argument(
+        "--output-json",
+        default=str(ROOT / "site" / "data" / "benchmarks.json"),
+        help="JSON 输出路径（默认 site/data/benchmarks.json）",
+    )
+    parser.add_argument(
+        "--output-md",
+        default=str(ROOT / "docs" / "benchmarks.md"),
+        help="Markdown 报告输出路径（默认 docs/benchmarks.md）",
+    )
+    args = parser.parse_args(argv)
+    if args.aggregate_only and args.http_only:
+        parser.error("不能同时指定 --aggregate-only 与 --http-only")
+    if args.iterations < 1 or args.order_warmup < 0:
+        parser.error("--iterations 必须大于 0，--order-warmup 不能为负")
+    if args.dataset < 1 or args.aggregate_iterations < 1 or args.aggregate_warmup < 0:
+        parser.error("--dataset/--aggregate-iterations 必须大于 0，--aggregate-warmup 不能为负")
+    if args.faq_hit_repeats < 1:
+        parser.error("--faq-hit-repeats 必须大于 0")
+    if args.faq_questions is not None:
+        if args.faq_questions < 1 or args.faq_questions > len(FAQ_QUESTIONS):
+            parser.error(f"--faq-questions 需在 1 至 {len(FAQ_QUESTIONS)} 之间")
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    run_order = not args.aggregate_only
+    run_aggregate = not args.http_only
+    run_faq = not args.aggregate_only
+    questions = FAQ_QUESTIONS[
+        : (
+            args.faq_questions
+            if args.faq_questions is not None
+            else (3 if args.full else len(FAQ_QUESTIONS))
+        )
+    ]
+    base_url = args.url.rstrip("/")
+    environment = environment_info(args.full)
+    if "aggregate_engine" not in environment:
+        environment["aggregate_engine"] = "not_measured"
+    details = {}
+    rows = []
+    stack = None
+    try:
+        if run_order or run_faq:
+            stack = StackManager(base_url, args.full, args.no_start, args.skip_build)
+            stack.ensure()
+        if run_order:
+            order_details, order_rows = benchmark_order(
+                base_url, args.iterations, args.order_warmup, args.full
+            )
+            details["order"] = order_details
+            rows.extend(order_rows)
+        if run_aggregate:
+            aggregate_details, aggregate_rows = benchmark_aggregate(
+                args.dataset, args.aggregate_iterations, args.aggregate_warmup, args.full
+            )
+            details["aggregate"] = aggregate_details
+            environment["aggregate_engine"] = aggregate_details["engine"]
+            rows.extend(aggregate_rows)
+        if run_faq:
+            faq_details, faq_rows = benchmark_faq(
+                base_url, questions, args.faq_hit_repeats, args.full
+            )
+            details["faq"] = faq_details
+            rows.extend(faq_rows)
+        payload = build_payload(args, environment, details, rows)
+        json_path = Path(args.output_json)
+        md_path = Path(args.output_md)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
+        )
+        md_path.write_text(render_markdown(payload), encoding="utf8")
+        print(
+            f"性能基准完成（{environment['mode']} / {environment['mode_label']}）："
+            f"已写入 {json_path} 与 {md_path}"
+        )
+        for row in rows:
+            print(
+                f"  {row['group']} | {row['name']} | {row['metric']}={row['value']} {row['unit']}"
+            )
+        return 0
+    except Exception as exc:
+        print(f"性能基准失败: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        if stack is not None:
+            stack.stop()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

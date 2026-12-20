@@ -28,7 +28,7 @@
 | `site/js/engine/knowledge.js` | 读取 `data/knowledge.json`、按 `source` 查询证据正文 |
 | `site/data/evaluation.json` | 由 `docs/evaluation/ablation.json` 复制的 50 题 RAGAS 消融数据 |
 | `site/data/knowledge.json` | 由 `agent/knowledge/*.md` 与 `rider-scan.ocr.txt` 生成的条款章节正文索引 |
-| `site/data/benchmarks.json` | 可选性能基准数据占位文件，缺失或 `benchmarks` 为空时报告视图优雅降级 |
+| `site/data/benchmarks.json` | 由 `scripts/benchmarks.py` 生成的本机性能基准数据（同步/异步受理、明细聚合/日汇总、FAQ 缓存未命中/命中）；缺失或 `benchmarks` 为空时报告视图优雅降级 |
 
 ## 五个视图
 
@@ -36,7 +36,7 @@
 2. **AI 顾问（`#advisor`）**：展示 `knowledge / underwrite / recommend / policy / chitchat` 五意图标签并高亮当前路由；知识回答展示检索策略与缓存命中徽章，点击出处芯片打开证据抽屉查看 `source / section / body`；确定性核保通过可点击的槽位卡片（产品、年龄、职业等级、住院史、禁忌疾病）与取消操作推进，最终渲染核保结论卡片（`underwritingId`、三态结论、命中规则、有效期）并提供「带入投保」。
 3. **投保单 / 保单中心（`#orders`）**：展示状态机进度（`QUEUED → PENDING → ISSUED` 与 `UNDERWRITING_REVIEW` 分支）、支付倒计时、`UNDERWRITING_REVIEW` 等待提示与禁用支付；支付确认生成唯一保单号 `TT-<orderId>`；可展开查看不可变锁价快照（方案、参数、因子、锁定保费、责任、给付计划、核保引用）。
 4. **运营看板（`#admin`）**：输入 `ADMIN_TOKEN` 后执行运营接口（403/400 错误原样提示）；支持修改方案费率、试算因子乘数、方案参数与上下架（含已下架方案的重新启用）；人工复核队列列出 `UNDERWRITING_REVIEW` 投保单并可审核通过（转 `PENDING` 并重置过期窗口）或拒绝（转 `CLOSED`）；展示 PV/UV/DAU 日汇总摘要、趋势图与表格。
-5. **评测报告（`#report`）**：加载 `site/data/evaluation.json`，可视化 BM25 / Dense-Only / Hybrid + Rerank 的 Faithfulness、Answer Relevancy、Context Precision、Context Recall 四指标对比，以及 Hit@1/Hit@3、拒答准确率、非保险拦截、延迟与 FAQ 缓存提速、分题型与 50 题逐题明细、Bad Case 归因与复测结果；若 `site/data/benchmarks.json` 存在且包含数据则自动渲染性能基准表，否则显示降级说明。
+5. **评测报告（`#report`）**：加载 `site/data/evaluation.json`，可视化 BM25 / Dense-Only / Hybrid + Rerank 的 Faithfulness、Answer Relevancy、Context Precision、Context Recall 四指标对比，以及 Hit@1/Hit@3、拒答准确率、非保险拦截、延迟与 FAQ 缓存提速、分题型与 50 题逐题明细、Bad Case 归因与复测结果；同时读取 `site/data/benchmarks.json` 渲染三组本机性能基准表（当前包含 `scripts/benchmarks.py` 生成的真实数据，缺失时仍保留优雅降级说明）。报告视图与口径见 [benchmarks.md](benchmarks.md)。
 
 ## 双模式引擎
 
@@ -66,9 +66,9 @@ node --check scripts/ui-check.cjs
 `scripts/ui-check.cjs` 默认在随机本地端口启动 `site/` 静态 HTTP 服务，并用 Chrome 无头浏览器在桌面（1440×960）与移动（390×844）视口覆盖：六个产品切换与算例、四步试算与给付计划、五意图与证据抽屉、确定性核保槽位/结果卡片、一键带入与投保支付快照、运营改价/改因子/改方案/上下架/人工复核/指标、报告面板与 Bad Case、移动端无横向溢出与无未捕获页面/控制台报错。截图输出到 `.runtime/ui-check/`（已被 `.gitignore` 忽略）。
 
 ```bash
-# 可选：覆盖本地 puppeteer-core 与 Chrome 路径
-# export PUPPETEER_CORE=C:/Temp/pptr/node_modules/puppeteer-core
-# export CHROME_PATH="C:/Program Files/Google/Chrome/Application/chrome.exe"
+# 如 puppeteer-core 或 Chrome 不在默认位置，可设置环境变量：
+# export PUPPETEER_CORE=<本地 puppeteer-core 目录>
+# export CHROME_PATH=<本地 Chrome 可执行文件>
 node scripts/ui-check.cjs
 ```
 
@@ -76,11 +76,11 @@ node scripts/ui-check.cjs
 
 ```bash
 # 终端 1：启动本地栈（跳过重复构建，配置管理令牌）
-export ADMIN_TOKEN=ui-admin-token
-C:/Temp/tti-integration/py/Scripts/python.exe scripts/start.py --skip-build
+export ADMIN_TOKEN=<本地管理令牌>
+python scripts/start.py --skip-build
 
 # 终端 2：运行实时模式关键路径（试算、AI 顾问与核保卡片、下单/支付、运营改价、报告、指标）
-ADMIN_TOKEN=ui-admin-token UI_ADMIN_TOKEN=ui-admin-token \
+ADMIN_TOKEN=<本地管理令牌> UI_ADMIN_TOKEN=<本地管理令牌> \
 APP_RATE_LIMIT_REQUESTS=2000 \
 node scripts/ui-check.cjs --live --url http://127.0.0.1:8180/
 ```
@@ -91,7 +91,9 @@ node scripts/ui-check.cjs --live --url http://127.0.0.1:8180/
 
 ```bash
 mvn -B -f platform/pom.xml clean package        # 含 common / gateway / insurance / rule 全部测试与可执行 jar
-ADMIN_TOKEN=ui-admin-token C:/Temp/tti-integration/py/Scripts/python.exe scripts/start.py --skip-build --verify
+ADMIN_TOKEN=<本地管理令牌> python scripts/start.py --skip-build --verify
 ```
 
-网关测试 `GatewayRoutingTest.servesStaticWorkbenchFiles` 会验证打包后的网关静态资源包含入口模块、新增 `js/` 子目录与 `data/` 评测/知识文件。
+网关测试 `GatewayRoutingTest.servesStaticWorkbenchFiles` 会验证打包后的网关静态资源包含入口模块、新增 `js/` 子目录与 `data/` 评测/知识/基准文件。
+
+`node scripts/ui-check.cjs` 的离线与 `--live` 实时模式都会检查报告面板中的 `#report-benchmarks-table`，要求包含 `同步入库`、`实时聚合`、`未命中` 与 `P50`/`P95` 等基准行。

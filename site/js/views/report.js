@@ -533,7 +533,7 @@ function renderBenchmarks(container, payload) {
   }
   if (!items.length) {
     const baseNote =
-      'site/data/benchmarks.json 中 benchmarks 为空；待后续票据写入同步 vs 异步、实时聚合 vs 预统计、FAQ 缓存对比数据后将自动展示。'
+      'site/data/benchmarks.json 中 benchmarks 为空；运行 scripts/benchmarks.py 写入同步 vs 异步、实时聚合 vs 预统计、FAQ 缓存对比数据后将自动展示。'
     const combined = payload.note ? `尚未接入性能基准数据：${payload.note}` : baseNote
     container.append(h('div', { class: 'info-box', text: combined }))
     return
@@ -766,10 +766,10 @@ function renderReport(root, data, benchmarks) {
         h(
           'div',
           {},
-          h('h2', { class: 'section-title', text: '性能基准对比（可选接入）' }),
+          h('h2', { class: 'section-title', text: '性能基准对比（本机单机实测）' }),
           h('p', {
             class: 'section-sub',
-            text: '读取 site/data/benchmarks.json；缺失或为空时优雅降级，不影响评测报告展示。',
+            text: '读取 site/data/benchmarks.json（由 scripts/benchmarks.py 生成）；缺失或为空时优雅降级，不影响评测报告展示。',
           })
         )
       ),
