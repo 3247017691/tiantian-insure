@@ -37,10 +37,10 @@ const NON_INSURANCE_RE =
   /写.*(?:代码|函数|程序)|python|java|排序算法|天气|股票|笑话|菜谱|翻译|旅游|电影|音乐|数学题|新闻|写诗|作文/i
 
 const ROUTE_RULES = [
-  ['underwrite', /核保|健康告知|初筛/],
+  ['underwrite', /核保|核保范围|初筛/],
   [
     'policy',
-    /查单|查保单|我的保单|我的订单|保单列表|有没有保单|我的投保单|待人工核保|人工核保.{0,6}(?:状态|进度|单)|投保单.{0,6}(?:状态|进度|列表)/,
+    /查单|查保单|我的保单|保单列表|有没有保单|我的投保单|待人工核保|人工核保.{0,6}(?:状态|进度|单)|投保单.{0,6}(?:状态|进度|列表)/,
   ],
   ['recommend', /推荐|怎么选|选哪|买什么|想买/],
   [
@@ -506,12 +506,12 @@ export class OfflineAdvisor {
       const answer = excerpt(body || '特定药品费用保险金仅适用于晴湾住院医疗险尊享版，给付比例 80%，等待期 30 天，免赔额 0.00 元。', 320)
       return { answer, sources: [source] }
     }
-    if (/核保结论|三种状态|三态|核保结果/.test(q)) {
+    if (/核保结论|三种状态|三态/.test(q)) {
       const source = 'underwriting-manual.md#三态核保结论与判定规则'
       const answer = excerpt(sectionBody(source) || '核保结论分为 APPROVED、MANUAL_REVIEW 与 DECLINED 三种。', 320)
       return { answer, sources: [source] }
     }
-    if (/禁忌疾病|健康告知|哪些疾病/.test(q) || (/乙肝/.test(q) && !productIds.length)) {
+    if (/禁忌疾病|核保范围|哪些疾病/.test(q) || (/乙肝/.test(q) && !productIds.length)) {
       const sources = []
       let prefix = ''
       if (productIds.length) {
@@ -524,7 +524,7 @@ export class OfflineAdvisor {
       }
       if (!prefix) {
         const scope = uw.scopeFor('harbor')
-        prefix = `乙肝是晴湾住院医疗险（harbor）的禁忌疾病，命中后核保结论为 DECLINED（拒保）；各产品禁忌疾病清单以核保与健康告知手册为准。`
+        prefix = `乙肝是晴湾住院医疗险（harbor）的禁忌疾病，命中后核保结论为 DECLINED（拒保）；各产品禁忌疾病清单以核保范围与核保结论手册为准。`
       } else if (/乙肝/.test(q) && productIds[0] === 'harbor') {
         prefix += '其中乙肝命中后核保结论为 DECLINED（拒保），其他疾病以清单逐项判定。'
       }

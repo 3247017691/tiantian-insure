@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "benchmarks.py"
 
-REQUIRED_ROW_KEYS = {"group", "name", "case", "metric", "value", "unit", "note"}
+REQUIRED_ROW_KEYS = {"mode", "group", "name", "case", "metric", "value", "unit", "note"}
 
 
 def run_benchmark(args, timeout=180):
@@ -51,7 +51,7 @@ def assert_schema(testcase, payload):
     testcase.assertTrue(payload["note"])
     testcase.assertTrue(payload["conditions"]["local_single_machine"])
     env = payload["environment"]
-    testcase.assertIn(env["mode"], {"local", "full"})
+    testcase.assertIn(env["mode"], {"local", "middleware", "full"})
     testcase.assertTrue(env["date"])
     testcase.assertTrue(env["os"])
     testcase.assertTrue(env["python"])
@@ -62,6 +62,7 @@ def assert_schema(testcase, payload):
     testcase.assertTrue(rows)
     for row in rows:
         testcase.assertEqual(set(row), REQUIRED_ROW_KEYS, row)
+        testcase.assertEqual(row["mode"], env["mode"], row)
         testcase.assertIsInstance(row["group"], str)
         testcase.assertIsInstance(row["name"], str)
         testcase.assertIsInstance(row["case"], str)
@@ -210,6 +211,8 @@ class BenchmarkCliTest(unittest.TestCase):
         output = completed.stdout
         for option in (
             "--full",
+            "--middleware",
+            "--merge-inputs",
             "--no-start",
             "--output-json",
             "--output-md",

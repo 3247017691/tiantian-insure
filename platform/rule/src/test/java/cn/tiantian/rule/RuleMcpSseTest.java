@@ -20,7 +20,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** 通过真实 MCP SSE 协议验证规则服务的 screen 工具与边界行为。 */
+/** 通过真实 MCP SSE 协议验证规则服务仅暴露两个标准化核保工具，旧版 screen 已移除。 */
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
@@ -33,7 +33,7 @@ class RuleMcpSseTest {
     @LocalServerPort int port;
 
     @Test
-    void exposesScreenToolOverMcpSse() throws Exception {
+    void exposesOnlyStandardizedUnderwritingToolsOverMcpSse() throws Exception {
         var http = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(5))
@@ -63,39 +63,23 @@ class RuleMcpSseTest {
 
             post(http, messageUrl, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}");
             var list = response(events, 2);
-            boolean found = false;
+            var names = new java.util.ArrayList<String>();
             for (var tool : list.path("result").path("tools")) {
-                if ("screen".equals(tool.path("name").asText())) found = true;
+                names.add(tool.path("name").asText());
             }
-            assertTrue(found, list.toString());
+            assertEquals(java.util.Set.of("underwrite_scope", "underwrite_evaluate"),
+                    java.util.Set.copyOf(names), names.toString());
 
-            assertEquals("演示初筛通过", screen(http, messageUrl, events, 3, 55, false));
-            assertEquals("转人工复核", screen(http, messageUrl, events, 4, 56, false));
-            assertEquals("转人工复核", screen(http, messageUrl, events, 5, 32, true));
-            assertEquals("演示初筛通过", screen(http, messageUrl, events, 6, 18, false));
-            assertEquals("演示初筛通过", screen(http, messageUrl, events, 7, 42, false));
-            assertEquals("超出演示年龄范围", screen(http, messageUrl, events, 8, 17, false));
-            assertEquals("超出演示年龄范围", screen(http, messageUrl, events, 9, 61, false));
-            assertEquals("超出演示年龄范围", screen(http, messageUrl, events, 10, 17, true));
+            post(http, messageUrl, """
+                    {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"screen","arguments":{"age":55,"admitted":false}}}
+                    """);
+            var legacy = response(events, 3);
+            boolean rejected = legacy.has("error")
+                    || legacy.path("result").path("isError").asBoolean(false);
+            assertTrue(rejected, legacy.toString());
         } finally {
             sseResponse.body().close();
         }
-    }
-
-    private String screen(
-            HttpClient http,
-            String url,
-            BlockingQueue<SseEvent> events,
-            int id,
-            int age,
-            boolean admitted)
-            throws Exception {
-        post(http, url, "{\"jsonrpc\":\"2.0\",\"id\":" + id
-                + ",\"method\":\"tools/call\",\"params\":{\"name\":\"screen\",\"arguments\":{\"age\":"
-                + age + ",\"admitted\":" + admitted + "}}}");
-        var response = response(events, id);
-        String text = response.path("result").path("content").path(0).path("text").asText();
-        return text.replace("\"", "");
     }
 
     private static void post(HttpClient http, String url, String body) throws Exception {

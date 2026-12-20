@@ -51,7 +51,7 @@ class Sandbox {
             throws Exception {
         var order = orders.get(id.toString(), visitor);
         long mins = (order.expires() - System.currentTimeMillis()) / 60000;
-        if (!order.state().equals("PENDING") || mins < 1) throw new ApiException(ErrorCode.CONFLICT);
+        if (!order.state().equals(OrderState.PENDING.name()) || mins < 1) throw new ApiException(ErrorCode.CONFLICT);
         var req = new AlipayTradePagePayRequest();
         req.setNotifyUrl(notifyUrl);
         req.setBizContent(new ObjectMapper().writeValueAsString(Map.of(

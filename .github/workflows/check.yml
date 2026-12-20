@@ -32,6 +32,6 @@ jobs:
         run: python agent/evaluate.py
       - name: Local no-Docker verification (with admin token and short TTL)
         env:
-          ADMIN_TOKEN: ci-admin-token
+          ADMIN_TOKEN: ci-${{ github.run_id }}-${{ github.run_attempt }}
           APP_TTL: "5"
         run: python scripts/start.py --skip-build --verify

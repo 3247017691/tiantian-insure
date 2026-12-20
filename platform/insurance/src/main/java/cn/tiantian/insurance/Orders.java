@@ -3,10 +3,10 @@ package cn.tiantian.insurance;
 import cn.tiantian.common.dispatch.OrderDispatcher;
 import cn.tiantian.common.domain.OrderView;
 import cn.tiantian.common.domain.PricingSnapshot;
-import cn.tiantian.common.domain.ProductKind;
 import cn.tiantian.common.domain.QuoteParameters;
 import cn.tiantian.common.domain.QuoteRequest;
 import cn.tiantian.common.domain.QuoteResponse;
+import cn.tiantian.common.domain.UnderwritingDecision;
 import cn.tiantian.common.error.ApiException;
 import cn.tiantian.common.error.ErrorCode;
 import cn.tiantian.common.lock.LockProvider;
@@ -28,7 +28,7 @@ import org.springframework.stereotype.Service;
 @Service
 class Orders {
     private static final Logger log = LoggerFactory.getLogger(Orders.class);
-    static final Set<String> STATES = Set.of("QUEUED", "PENDING", "UNDERWRITING_REVIEW", "ISSUED", "CLOSED");
+    static final Set<String> STATES = OrderState.CODES;
 
     private record StoredOrder(
             String id,
@@ -45,6 +45,20 @@ class Orders {
             String policy,
             String snapshotJson) {}
 
+    /** 核保校验关注的投保主体字段，统一来自当前访客/试算参数与不可变核保记录。 */
+    private record UnderwritingSubject(
+            String visitorId, String productId, int age, int occupationClass) {
+        static UnderwritingSubject of(UUID visitor, QuoteParameters params) {
+            return new UnderwritingSubject(
+                    visitor.toString(), params.product(), params.age(), params.occupationClass());
+        }
+
+        static UnderwritingSubject of(RuleClient.UnderwritingRecord record) {
+            return new UnderwritingSubject(
+                    record.visitorId(), record.productId(), record.age(), record.occupationClass());
+        }
+    }
+
     private final Pricing pricing;
     private final RuleClient rules;
     private final JdbcTemplate db;
@@ -52,6 +66,7 @@ class Orders {
     private final OrderDispatcher dispatcher;
     private final ObjectMapper json;
     private final long ttl;
+    private final long reviewTtl;
     private final RowMapper<StoredOrder> rows = (r, i) -> new StoredOrder(
             r.getString("id"),
             r.getString("visitor"),
@@ -74,7 +89,11 @@ class Orders {
             LockProvider locks,
             OrderDispatcher dispatcher,
             ObjectMapper json,
-            @Value("${app.ttl}") long ttl) {
+            @Value("${app.ttl}") long ttl,
+            @Value("${app.review-ttl:86400}") long reviewTtl) {
+        if (ttl <= 0 || reviewTtl <= 0) {
+            throw new IllegalStateException("app.ttl 与 app.review-ttl 必须为正数");
+        }
         this.pricing = pricing;
         this.rules = rules;
         this.db = db;
@@ -82,6 +101,7 @@ class Orders {
         this.dispatcher = dispatcher;
         this.json = json;
         this.ttl = ttl * 1000;
+        this.reviewTtl = reviewTtl * 1000;
     }
 
     OrderView submit(UUID visitor, UUID key, QuoteRequest in) {
@@ -89,31 +109,34 @@ class Orders {
             QuoteResponse quote = pricing.quote(in);
             String requestedUnderwritingId = normalizeUnderwritingId(in.underwritingId());
             PricingSnapshot.UnderwritingReference underwriting = null;
-            String state = "QUEUED";
+            OrderState state = OrderState.QUEUED;
             if (requestedUnderwritingId != null) {
                 RuleClient.UnderwritingRecord record = rules.find(requestedUnderwritingId)
                         .orElseThrow(() -> new ApiException(ErrorCode.UNPROCESSABLE_ENTITY, "核保记录不存在"));
                 validateUnderwriting(visitor, quote.params(), requestedUnderwritingId, record);
-                state = switch (record.decision()) {
-                    case "APPROVED" -> "QUEUED";
-                    case "MANUAL_REVIEW" -> "UNDERWRITING_REVIEW";
-                    case "DECLINED" -> throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY, "核保结论为拒保，无法投保");
-                    default -> throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY,
-                            "核保结论无效: " + record.decision());
+                UnderwritingDecision decision = UnderwritingDecision.parse(record.decision())
+                        .orElseThrow(() -> new ApiException(
+                                ErrorCode.UNPROCESSABLE_ENTITY, "核保结论无效: " + record.decision()));
+                state = switch (decision) {
+                    case APPROVED -> OrderState.QUEUED;
+                    case MANUAL_REVIEW -> OrderState.UNDERWRITING_REVIEW;
+                    case DECLINED -> throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY, "核保结论为拒保，无法投保");
                 };
                 underwriting = reference(record, requestedUnderwritingId);
             }
             long now = System.currentTimeMillis();
+            long expires = now + (state == OrderState.UNDERWRITING_REVIEW ? reviewTtl : ttl);
             String id = UUID.randomUUID().toString();
-            PricingSnapshot snapshot = snapshot(quote, underwriting, now);
+            PricingSnapshot snapshot = PricingSnapshot.fromQuote(quote, underwriting, now);
+            String stateCode = state.name();
             try {
                 db.update("""
                     INSERT INTO application_order
                       (id,visitor,request_id,product_id,title,age,amount,premium,state,created,expires,snapshot_json)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
                     """, id, visitor.toString(), key.toString(), quote.productId(), quote.name(),
-                        quote.params().age(), quote.params().amount(), quote.premium(), state, now,
-                        now + ttl, writeSnapshot(snapshot));
+                        quote.params().age(), quote.params().amount(), quote.premium(), stateCode, now,
+                        expires, writeSnapshot(snapshot));
             } catch (DuplicateKeyException duplicate) {
                 StoredOrder existing = findByRequest(visitor, key)
                         .orElseThrow(() -> new ApiException(ErrorCode.CONFLICT, "请求号已被其他参数使用"));
@@ -122,18 +145,22 @@ class Orders {
                 }
                 return view(existing);
             }
-            if ("QUEUED".equals(state)) dispatchOrder(id);
-            return new OrderView(id, quote.name(), state, quote.premium(), now + ttl, null, snapshot);
+            if (state == OrderState.QUEUED) dispatchOrder(id);
+            return new OrderView(id, quote.name(), stateCode, quote.premium(), expires, null, snapshot);
         }
     }
 
     // 未受理的记录同时作为发件箱，本地轮询与 XXL-JOB 兜底扫描都调用这里；消费者用状态条件去重。
     void compensate() {
         long now = System.currentTimeMillis();
-        db.update("UPDATE application_order SET state='CLOSED' "
-                + "WHERE state IN ('QUEUED','PENDING') AND expires<=?", now);
+        db.update("""
+            UPDATE application_order SET state=?
+            WHERE state IN (?,?,?) AND expires<=?
+            """, OrderState.CLOSED.name(), OrderState.QUEUED.name(), OrderState.PENDING.name(),
+                OrderState.UNDERWRITING_REVIEW.name(), now);
         for (String id : db.queryForList(
-                "SELECT id FROM application_order WHERE state='QUEUED' ORDER BY created LIMIT 100", String.class)) {
+                "SELECT id FROM application_order WHERE state=? ORDER BY created LIMIT 100",
+                String.class, OrderState.QUEUED.name())) {
             try {
                 dispatcher.dispatch(id);
             } catch (RuntimeException failure) {
@@ -143,18 +170,23 @@ class Orders {
     }
 
     void accept(String id) {
-        int changed = db.update("UPDATE application_order SET state='PENDING' "
-                + "WHERE id=? AND state='QUEUED' AND expires>?", id, System.currentTimeMillis());
+        int changed = db.update("""
+            UPDATE application_order SET state=?
+            WHERE id=? AND state=? AND expires>?
+            """, OrderState.PENDING.name(), id, OrderState.QUEUED.name(), System.currentTimeMillis());
         if (changed == 1) scheduleClose(id);
     }
 
     OrderView approve(String id) {
         long now = System.currentTimeMillis();
         int changed = db.update("""
-            UPDATE application_order SET state='PENDING',expires=?
-            WHERE id=? AND state='UNDERWRITING_REVIEW'
-            """, now + ttl, id);
-        if (changed == 0) throw transitionConflict(id, "仅待人工核保的投保单可审核通过");
+            UPDATE application_order SET state=?,expires=?
+            WHERE id=? AND state=? AND expires>?
+            """, OrderState.PENDING.name(), now + ttl, id, OrderState.UNDERWRITING_REVIEW.name(), now);
+        if (changed == 0) {
+            closeExpiredReview(id);
+            throw transitionConflict(id, "仅未过期的待人工核保投保单可审核通过");
+        }
         scheduleClose(id);
         return getById(id);
     }
@@ -162,9 +194,18 @@ class Orders {
     /** 延迟关单消息消费端使用：仅关闭仍处于 PENDING 且已到期的投保单，不覆盖 ISSUED。 */
     boolean closeIfPending(String id) {
         return db.update("""
-            UPDATE application_order SET state='CLOSED'
-            WHERE id=? AND state='PENDING' AND expires<=?
-            """, id, System.currentTimeMillis()) == 1;
+            UPDATE application_order SET state=?
+            WHERE id=? AND state=? AND expires<=?
+            """, OrderState.CLOSED.name(), id, OrderState.PENDING.name(),
+                System.currentTimeMillis()) == 1;
+    }
+
+    private void closeExpiredReview(String id) {
+        db.update("""
+            UPDATE application_order SET state=?
+            WHERE id=? AND state=? AND expires<=?
+            """, OrderState.CLOSED.name(), id, OrderState.UNDERWRITING_REVIEW.name(),
+                System.currentTimeMillis());
     }
 
     private void dispatchOrder(String id) {
@@ -186,8 +227,10 @@ class Orders {
     }
 
     OrderView reject(String id) {
-        int changed = db.update(
-                "UPDATE application_order SET state='CLOSED' WHERE id=? AND state='UNDERWRITING_REVIEW'", id);
+        int changed = db.update("""
+            UPDATE application_order SET state=?
+            WHERE id=? AND state=?
+            """, OrderState.CLOSED.name(), id, OrderState.UNDERWRITING_REVIEW.name());
         if (changed == 0) throw transitionConflict(id, "仅待人工核保的投保单可审核拒绝");
         return getById(id);
     }
@@ -215,7 +258,7 @@ class Orders {
                     .map(this::view)
                     .toList();
         }
-        if (!STATES.contains(state)) {
+        if (!OrderState.isValid(state)) {
             throw new ApiException(ErrorCode.BAD_REQUEST, "投保单状态不正确: " + state);
         }
         return db.query("SELECT * FROM application_order WHERE state=? ORDER BY created DESC", rows, state)
@@ -227,12 +270,13 @@ class Orders {
     // 支付确认和出单是同一条条件更新，关单任务与重复回调互斥。
     boolean confirm(String id, BigDecimal paid) {
         int changed = db.update("""
-            UPDATE application_order SET state='ISSUED',policy=?
-            WHERE id=? AND state='PENDING' AND premium=? AND expires>?
-            """, "TT-" + id, id, paid, System.currentTimeMillis());
+            UPDATE application_order SET state=?,policy=?
+            WHERE id=? AND state=? AND premium=? AND expires>?
+            """, OrderState.ISSUED.name(), "TT-" + id, id, OrderState.PENDING.name(), paid,
+                System.currentTimeMillis());
         return changed == 1 || db.queryForObject(
-                        "SELECT COUNT(*) FROM application_order WHERE id=? AND state='ISSUED' AND premium=?",
-                        Integer.class, id, paid) == 1;
+                        "SELECT COUNT(*) FROM application_order WHERE id=? AND state=? AND premium=?",
+                        Integer.class, id, OrderState.ISSUED.name(), paid) == 1;
     }
 
     private OrderView getById(String id) {
@@ -291,19 +335,21 @@ class Orders {
         if (!requestedId.equalsIgnoreCase(record.underwritingId())) {
             throw new ApiException(ErrorCode.SERVICE_UNAVAILABLE, "核保规则服务返回记录编号不一致");
         }
-        if (!visitor.toString().equalsIgnoreCase(record.visitorId())) {
+        UnderwritingSubject expected = UnderwritingSubject.of(visitor, params);
+        UnderwritingSubject actual = UnderwritingSubject.of(record);
+        if (!expected.visitorId().equalsIgnoreCase(actual.visitorId())) {
             throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY, "核保结论不属于当前访客");
         }
         if (record.expiresAt() <= System.currentTimeMillis()) {
             throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY, "核保结论已过期");
         }
-        if (!params.product().equals(record.productId())) {
+        if (!expected.productId().equals(actual.productId())) {
             throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY, "核保结论产品与投保产品不一致");
         }
-        if (params.age() != record.age()) {
+        if (expected.age() != actual.age()) {
             throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY, "核保结论年龄与投保年龄不一致");
         }
-        if (params.occupationClass() != record.occupationClass()) {
+        if (expected.occupationClass() != actual.occupationClass()) {
             throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY, "核保结论职业等级与投保职业等级不一致");
         }
     }
@@ -345,25 +391,5 @@ class Orders {
         } catch (JsonProcessingException unreadable) {
             throw new IllegalStateException("无法序列化投保单快照", unreadable);
         }
-    }
-
-    private static PricingSnapshot snapshot(
-            QuoteResponse quote, PricingSnapshot.UnderwritingReference underwriting, long capturedAt) {
-        return new PricingSnapshot(
-                1,
-                capturedAt,
-                new PricingSnapshot.Product(
-                        quote.productId(), quote.name(), quote.kind(), ProductKind.categoryOf(quote.kind())),
-                new PricingSnapshot.Plan(
-                        quote.planId(), quote.planName(), quote.strategy(), quote.rate(),
-                        quote.waitDays(), quote.deductible()),
-                quote.params(),
-                quote.factors(),
-                quote.totalFactor(),
-                quote.premium(),
-                quote.maturity(),
-                quote.coverages(),
-                quote.benefitSchedule(),
-                underwriting);
     }
 }

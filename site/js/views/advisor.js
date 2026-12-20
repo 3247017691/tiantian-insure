@@ -13,7 +13,7 @@ import { DECISION_LABELS } from '../engine/catalog-data.js'
 const INTENTS = [
   { key: 'knowledge', label: 'knowledge', title: '条款知识问答与证据溯源' },
   { key: 'underwrite', label: 'underwrite', title: '确定性核保槽位与结论卡片' },
-  { key: 'recommend', label: 'recommend', title: '按险种推荐在售产品' },
+  { key: 'recommend', label: 'recommend', title: '按险种分类推荐在售产品' },
   { key: 'policy', label: 'policy', title: '查询本人保单与待审投保单' },
   { key: 'chitchat', label: 'chitchat', title: '闲聊、取消与护栏拒答' },
 ]
@@ -551,7 +551,7 @@ export function mount(root, app) {
           'div',
           { class: 'badge-row' },
           badge(`已出单 ${policies.length}`, 'success'),
-          badge(`待人工核保 ${manual.length}`, 'review')
+          badge(`UNDERWRITING_REVIEW · 待人工核保 ${manual.length}`, 'review')
         ),
         h(
           'div',

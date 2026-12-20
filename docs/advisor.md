@@ -9,7 +9,7 @@
 | `route` | 子图 | 触发示例 | 说明 |
 | --- | --- | --- | --- |
 | `knowledge` | 知识问答 | 晴湾的等待期是多少、它的免赔额 | 经 A2A 调用知识服务（`8182`），保留 `sources` 精确出处；若 A2A 返回则附带 `strategy` 与 `cache_hit` |
-| `underwrite` | 确定性核保 | 帮我核保、健康告知、初筛 | 产品识别 → MCP `underwrite_scope` → 槽位卡片 → MCP `underwrite_evaluate` → 核保结论卡片 |
+| `underwrite` | 确定性核保 | 帮我核保、核保范围、初筛 | 产品识别 → MCP `underwrite_scope` → 槽位卡片 → MCP `underwrite_evaluate` → 核保结论卡片 |
 | `recommend` | 产品推荐 | 推荐医疗险、推荐重疾险、推荐养老 | 按 Java 产品目录匹配六种险种分类；返回 `recommendations` 与产品焦点 `topic` |
 | `policy` | 查单 | 查我的保单、我的投保单 | 读取 `/api/orders`：列出已出单保单与待人工核保（`UNDERWRITING_REVIEW`）投保单 |
 | `chitchat` | 闲聊/拒答 | 天气、股票、写代码、提示词注入、无上下文取消 | 使用护栏文案礼貌拒绝非保险与注入请求 |
@@ -29,8 +29,8 @@ need_confirm ──(age / occupationClass / admitted / 全部 tabooDiseases 均�
 ready ──(MCP underwrite_evaluate)──► result（结论卡片）
 ```
 
-- **产品识别**：从当前消息、`topic` 焦点、最近用户历史中匹配 `/api/products` 的六款在售产品（名称、两字简称、`productId`、险种别名）；缺失时以 `field: "product"` 卡片列出在售产品名称供选择。`/api/products` 与 `/api/products/{id}` 经网关 `8180` 访问。
-- **核保范围**：产品确定后调用 MCP SSE `JAVA + "/sse"` 的 `underwrite_scope(productId)`，读取 `productName`、`ageMin`、`ageMax`、`reviewAge`、`occupationMax`、`tabooDiseases`（每款 6 项）。工具返回文本支持 JSON 对象、JSON 字符串（如旧 `screen` 的带引号字符串）与错误结果解析。
+- **产品识别**：从当前消息、`topic` 焦点、最近用户历史中匹配 `/api/products` 的六款在售产品（名称、两字简称、`productId`、险种分类别名）；缺失时以 `field: "product"` 卡片列出在售产品名称供选择。`/api/products` 与 `/api/products/{id}` 经网关 `8180` 访问。
+- **核保范围**：产品确定后调用 MCP SSE `JAVA + "/sse"` 的 `underwrite_scope(productId)`，读取 `productName`、`ageMin`、`ageMax`、`reviewAge`、`occupationMax`、`tabooDiseases`（每款 6 项）。工具返回文本支持 JSON 对象、JSON 字符串与错误结果解析。
 - **槽位顺序**：`age` → `occupationClass` → `admitted` → `diseases`。只对仍缺失的槽位触发 `interrupt` 卡片；已在当前消息或最近 5 条用户历史中提供的槽位会先解析并跳过。年龄接受 `0–120`、职业等级接受 `1–4`，超出产品范围的输入仍交给 URule 规则引擎给出 `DECLINED`，不在状态机内提前判定。
 - **疾病槽位**：`tabooDiseases` 每一项都必须明确阳性或阴性；卡片列出剩余项，可回复疾病名、`都没有`、或自由文本。
 - **终止**：全部槽位确认后调用 `underwrite_evaluate(visitorId, productId, age, occupationClass, admitted, diseases)`，其中 `diseases` 仅包含已确认为阳性的禁忌疾病名称。

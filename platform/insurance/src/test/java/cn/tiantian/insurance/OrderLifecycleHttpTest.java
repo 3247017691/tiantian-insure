@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
         properties = {
             "app.poll=100",
             "app.ttl=2",
+            "app.review-ttl=86400",
             "app.admin=test-admin-token",
             "spring.datasource.url=jdbc:h2:mem:lifecycle;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"
         })
@@ -81,6 +82,8 @@ class OrderLifecycleHttpTest {
         String id = created.get("id").asText();
         assertEquals("UNDERWRITING_REVIEW", created.get("state").asText());
         long initialExpires = created.get("expires").asLong();
+        assertTrue(initialExpires > System.currentTimeMillis() + 86_000_000,
+                "manual review deadline must use app.review-ttl, expires=" + initialExpires);
 
         Thread.sleep(2800);
         JsonNode stillReview = orderById(visitor, id);
@@ -94,12 +97,12 @@ class OrderLifecycleHttpTest {
         assertEquals(200, approved.getStatusCode().value(), String.valueOf(approved.getBody()));
         assertEquals("PENDING", approved.getBody().get("state").asText());
         long resetExpires = approved.getBody().get("expires").asLong();
-        assertTrue(resetExpires > initialExpires, "approval must move expiry forward");
+        assertTrue(resetExpires < initialExpires,
+                "approval must reset review deadline to payment window");
         assertTrue(resetExpires >= approveStart + 1500,
                 "approval must reset expiry to now + app.ttl, expires=" + resetExpires);
         assertTrue(resetExpires <= System.currentTimeMillis() + 2500,
                 "approval expiry must be about now + app.ttl, expires=" + resetExpires);
-        assertTrue(initialExpires <= approveStart, "old payment window has already passed");
 
         long deadline = System.currentTimeMillis() + 8000;
         while (System.currentTimeMillis() < deadline) {

@@ -47,13 +47,11 @@ class CatalogAdminService {
         validatePlanId(id);
         if (repo.findPlan(id).isPresent()) throw bad("保障方案已存在: " + id);
         ResolvedPlan resolved = validateAndResolve(id, command, null);
-        tx.executeWithoutResult(status -> {
+        return mutatePlan(id, resolved.plan().productId(), () -> {
             repo.insertPlan(resolved.plan());
             insertCoverages(resolved.coverages());
             insertPeriods(id, resolved.periods());
         });
-        evictAfterCommit(resolved.plan().productId());
-        return catalog.planDetail(repo.findPlan(id).orElseThrow());
     }
 
     PlanDetailDto upsertPlan(String pathId, PlanConfigDto command) {
@@ -67,7 +65,7 @@ class CatalogAdminService {
         ResolvedPlan resolved = validateAndResolve(pathId, effective, existing);
         boolean replaceCoverages = command.coverages() != null;
         boolean replacePeriods = command.periodOptions() != null;
-        tx.executeWithoutResult(status -> {
+        return mutatePlan(pathId, resolved.plan().productId(), () -> {
             if (existing == null) {
                 repo.insertPlan(resolved.plan());
             } else {
@@ -78,16 +76,13 @@ class CatalogAdminService {
             if (existing == null || replaceCoverages) insertCoverages(resolved.coverages());
             if (existing == null || replacePeriods) insertPeriods(pathId, resolved.periods());
         });
-        evictAfterCommit(resolved.plan().productId());
-        return catalog.planDetail(repo.findPlan(pathId).orElseThrow());
     }
 
     PlanDetailDto updateRate(String planId, BigDecimal rate) {
         PlanRecord plan = requirePlan(planId);
         validateRate(rate);
-        tx.executeWithoutResult(status -> repo.updatePlanRate(plan.id(), scaleRate(rate)));
-        evictAfterCommit(plan.productId());
-        return catalog.planDetail(repo.findPlan(plan.id()).orElseThrow());
+        return mutatePlan(plan.id(), plan.productId(),
+                () -> repo.updatePlanRate(plan.id(), scaleRate(rate)));
     }
 
     PlanDetailDto upsertFactor(String planId, FactorUpdateRequest request) {
@@ -101,18 +96,16 @@ class CatalogAdminService {
                 || multiplier.compareTo(new BigDecimal("100")) > 0) {
             throw bad("试算因子乘数必须大于 0，最多 6 位小数");
         }
-        tx.executeWithoutResult(status -> repo.upsertFactor(
-                plan.id(), new FactorRecord(dimension, value, multiplier.setScale(6, java.math.RoundingMode.HALF_UP))));
-        evictAfterCommit(plan.productId());
-        return catalog.planDetail(repo.findPlan(plan.id()).orElseThrow());
+        FactorRecord factor = new FactorRecord(
+                dimension, value, multiplier.setScale(6, java.math.RoundingMode.HALF_UP));
+        return mutatePlan(plan.id(), plan.productId(), () -> repo.upsertFactor(plan.id(), factor));
     }
 
     PlanDetailDto setEnabled(String planId, Boolean enabled) {
         PlanRecord plan = requirePlan(planId);
         if (enabled == null) throw bad("启用状态不能为空");
-        tx.executeWithoutResult(status -> repo.updatePlanEnabled(plan.id(), enabled));
-        evictAfterCommit(plan.productId());
-        return catalog.planDetail(repo.findPlan(plan.id()).orElseThrow());
+        return mutatePlan(plan.id(), plan.productId(),
+                () -> repo.updatePlanEnabled(plan.id(), enabled));
     }
 
     void updateLegacyProduct(ProductDto command) {
@@ -133,7 +126,7 @@ class CatalogAdminService {
         }
         BigDecimal rate = scaleRate(command.rate());
         ProductRecord existing = repo.findProduct(id).orElse(null);
-        tx.executeWithoutResult(status -> {
+        mutateAndEvict(id, () -> {
             if (existing == null) {
                 ProductRecord product = new ProductRecord(id, command.name().trim(), kind.name(), id,
                         command.enabled(), repo.nextProductSortOrder());
@@ -151,7 +144,17 @@ class CatalogAdminService {
                 }
             }
         });
-        evictAfterCommit(id);
+    }
+
+    /** 在同一数据库事务中执行方案写操作，提交后淘汰缓存并返回最新方案详情。 */
+    private PlanDetailDto mutatePlan(String planId, String productId, Runnable mutation) {
+        mutateAndEvict(productId, mutation);
+        return catalog.planDetail(repo.findPlan(planId).orElseThrow());
+    }
+
+    private void mutateAndEvict(String productId, Runnable mutation) {
+        tx.executeWithoutResult(status -> mutation.run());
+        evictAfterCommit(productId);
     }
 
     /** 数据库事务提交后才显式淘汰对应产品聚合缓存与列表缓存，避免脏缓存遮蔽新配置。 */
@@ -161,59 +164,50 @@ class CatalogAdminService {
     }
 
     private ResolvedPlan validateAndResolve(String id, PlanConfigDto cmd, PlanRecord existing) {
-        String productId = cmd.productId() != null
-                ? cmd.productId()
-                : existing == null ? null : existing.productId();
+        String productId = inherit(cmd.productId(), existing, PlanRecord::productId);
         if (productId == null || productId.isBlank()) throw bad("所属产品不能为空");
         if (existing != null && !productId.equals(existing.productId())) {
             throw bad("不能修改方案所属产品");
         }
         if (repo.findProduct(productId).isEmpty()) throw bad("所属产品不存在: " + productId);
 
-        String name = cmd.name() != null ? cmd.name().trim() : existing == null ? null : existing.name();
+        String rawName = inherit(cmd.name(), existing, PlanRecord::name);
+        String name = rawName == null ? null : rawName.trim();
         if (name == null || name.isBlank() || name.length() > 64) {
             throw bad("方案名称不能为空且不超过 64 个字符");
         }
 
-        BigDecimal rate = cmd.rate() != null ? cmd.rate() : existing == null ? null : existing.rate();
+        BigDecimal rate = inherit(cmd.rate(), existing, PlanRecord::rate);
         validateRate(rate);
         rate = scaleRate(rate);
 
-        Integer waitDays = cmd.waitDays() != null
-                ? cmd.waitDays() : existing == null ? null : existing.waitDays();
+        Integer waitDays = inherit(cmd.waitDays(), existing, PlanRecord::waitDays);
         if (waitDays == null || waitDays < 0) throw bad("等待期不能为负数");
-        BigDecimal deductible = cmd.deductible() != null
-                ? cmd.deductible() : existing == null ? null : existing.deductible();
+        BigDecimal deductible = inherit(cmd.deductible(), existing, PlanRecord::deductible);
         if (deductible == null || deductible.signum() < 0 || deductible.scale() > 2) {
             throw bad("免赔额不能为负数且最多 2 位小数");
         }
 
-        Integer amountMin = cmd.amountMin() != null
-                ? cmd.amountMin() : existing == null ? null : existing.amountMin();
-        Integer amountMax = cmd.amountMax() != null
-                ? cmd.amountMax() : existing == null ? null : existing.amountMax();
-        Integer amountStep = cmd.amountStep() != null
-                ? cmd.amountStep() : existing == null ? null : existing.amountStep();
+        Integer amountMin = inherit(cmd.amountMin(), existing, PlanRecord::amountMin);
+        Integer amountMax = inherit(cmd.amountMax(), existing, PlanRecord::amountMax);
+        Integer amountStep = inherit(cmd.amountStep(), existing, PlanRecord::amountStep);
         if (amountMin == null || amountMin <= 0) throw bad("投保金额下限必须大于 0");
         if (amountMax == null || amountMax < amountMin) throw bad("投保金额上限不能小于下限");
         if (amountStep == null || amountStep <= 0) throw bad("投保金额步长必须大于 0");
         if (amountMin % amountStep != 0) throw bad("投保金额下限需为步长的整数倍");
 
-        Integer ageMin = cmd.ageMin() != null ? cmd.ageMin() : existing == null ? null : existing.ageMin();
-        Integer ageMax = cmd.ageMax() != null ? cmd.ageMax() : existing == null ? null : existing.ageMax();
+        Integer ageMin = inherit(cmd.ageMin(), existing, PlanRecord::ageMin);
+        Integer ageMax = inherit(cmd.ageMax(), existing, PlanRecord::ageMax);
         if (ageMin == null || ageMin < 0) throw bad("投保年龄下限不能为负数");
         if (ageMax == null || ageMax < ageMin || ageMax > 120) throw bad("投保年龄上限不合法");
 
-        Integer occupationMax = cmd.occupationMax() != null
-                ? cmd.occupationMax() : existing == null ? null : existing.occupationMax();
+        Integer occupationMax = inherit(cmd.occupationMax(), existing, PlanRecord::occupationMax);
         if (occupationMax == null || occupationMax < 1 || occupationMax > 4) {
             throw bad("职业等级上限需为 1 至 4");
         }
 
-        Integer highRiskOccupation = cmd.highRiskOccupation() != null
-                ? cmd.highRiskOccupation() : existing == null ? null : existing.highRiskOccupation();
-        Integer highRiskAmountCap = cmd.highRiskAmountCap() != null
-                ? cmd.highRiskAmountCap() : existing == null ? null : existing.highRiskAmountCap();
+        Integer highRiskOccupation = inherit(cmd.highRiskOccupation(), existing, PlanRecord::highRiskOccupation);
+        Integer highRiskAmountCap = inherit(cmd.highRiskAmountCap(), existing, PlanRecord::highRiskAmountCap);
         if ((highRiskOccupation == null) != (highRiskAmountCap == null)) {
             throw bad("高危职业等级与保额上限需同时配置");
         }
@@ -227,8 +221,8 @@ class CatalogAdminService {
             }
         }
 
-        Boolean enabled = cmd.enabled() != null
-                ? cmd.enabled() : existing == null ? Boolean.TRUE : existing.enabled();
+        Boolean enabled = inherit(cmd.enabled(), existing, PlanRecord::enabled);
+        if (enabled == null) enabled = Boolean.TRUE;
         List<PeriodRecord> periods = resolvePeriods(id, cmd, existing);
         List<CoverageRecord> coverages = resolveCoverages(id, cmd, existing);
         int sortOrder = existing != null ? existing.sortOrder() : repo.nextPlanSortOrder(productId);
@@ -357,6 +351,11 @@ class CatalogAdminService {
 
     private static BigDecimal scaleRate(BigDecimal rate) {
         return rate.setScale(6, java.math.RoundingMode.HALF_UP);
+    }
+
+    private static <T> T inherit(T supplied, PlanRecord existing, java.util.function.Function<PlanRecord, T> field) {
+        if (supplied != null) return supplied;
+        return existing == null ? null : field.apply(existing);
     }
 
     private static PlanConfigDto withId(PlanConfigDto cmd, String id) {

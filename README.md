@@ -9,7 +9,7 @@
 ## 三分钟体验
 
 1. 在「产品试算」切换「住院医疗」的**基础版**与**尊享版**，修改年龄/职业/社保等六维因子，查看「策略路由 → 参数预处理 → 系数预处理 → 保费/给付计算」四步拆解与储蓄险年度给付计划。
-2. 在「AI 顾问」询问条款（回答附带精确章节出处、检索策略与缓存标记），或让助手核保：输入「帮我核保晴湾，28岁，职业1类，没有住过院，我有乙肝，其他都没有」会得到拒绝承保结论并禁止带入投保；高龄/人工复核结论会先进入待人工核保。
+2. 在「AI 顾问」询问条款（回答附带精确章节出处、检索策略与缓存标记），或让助手核保：输入「帮我核保晴湾，28岁，职业1类，没有住过院，我有乙肝，其他都没有」会得到拒保核保结论并禁止带入投保；高龄/人工复核结论会先进入待人工核保。
 3. 在「投保单 / 保单」提交投保单并模拟支付，查看锁价快照与 `TT-<orderId>` 保单号；在「运营看板」输入管理令牌后修改费率、上下架方案或审批人工复核，确认既有单据仍按锁定价格支付。
 4. 在「评测报告」查看 50 题三组消融的四指标、Bad Case 复盘，以及本机性能基准对比。
 
@@ -40,6 +40,9 @@ ADMIN_TOKEN=local-admin-token APP_TTL=5 uv run --python 3.13 \
 # 本地单机无 Docker 性能基准（自动构建/启动本地栈，测量后停止）；
 # 已构建可加 --skip-build，或加 --no-start 复用已启动的本地栈
 python scripts/benchmarks.py
+# 中间件模式（WSL Docker 六容器 + 本地 BM25）与多环境报告合并
+python scripts/benchmarks.py --middleware --skip-build --no-start
+python scripts/benchmarks.py --merge-inputs .runtime/bench-local.json,.runtime/bench-middleware.json
 
 # 本地 50 题 BM25 快速回归（无密钥、无 Milvus）
 python agent/evaluate.py
@@ -89,12 +92,11 @@ flowchart LR
 
 所有数字均来自仓库脚本或提交产物的本机单机实测，完整口径、样本与复现命令见[实测记录](docs/verification.md)与[性能基准报告](docs/benchmarks.md)。
 
-- **Java 单元测试**：`mvn -B -f platform/pom.xml clean test` 共 66 项测试通过（`common` 3、`gateway` 9、`insurance` 44、`rule` 10），覆盖试算、缓存失效、核保联动、人工复核、快照、并发防重、延迟关单消息、Rabbit 拓扑、Redisson 锁与沙箱 RSA2 验签。
+- **Java 单元测试**：`mvn -B -f platform/pom.xml clean test` 共 69 项测试通过（`common` 3、`gateway` 9、`insurance` 47、`rule` 10），覆盖试算、缓存失效、核保联动、人工复核与复核超时、快照、并发防重、延迟关单消息、Rabbit 拓扑、Redisson 锁、双工具 MCP 与沙箱 RSA2 验签。
 - **50 题评测**：本地 BM25 回归 `Hit@1 = 0.639`、`Hit@3 = 0.944`、拒答/拦截准确率 `1.000`；三组 RAGAS 消融与 Bad Case 见 [评测报告](docs/evaluation/report.md)。
-- **本机性能基准**（2026-12-19，Windows 单机，本地 H2 + 本地调度器 + 进程内缓存，详见 [benchmarks.md](docs/benchmarks.md)）：
-  - 同步入库 P50 `7.557 ms` / P95 `8.871 ms`；异步受理（提交→PENDING）P50 `16.273 ms` / P95 `17.758 ms`。
-  - 明细实时聚合单日 P50 `10.662 ms` / P95 `13.003 ms`，对比日汇总表单日查询 P50 `0.209 ms` / P95 `0.367 ms`；近 7 日明细聚合 P50 `29.788 ms` / P95 `43.903 ms`，对比日汇总看板查询 P50 `0.174 ms` / P95 `0.452 ms`。
-  - FAQ 缓存未命中 P50 `34.494 ms` / P95 `173.376 ms`，命中 P50 `29.066 ms` / P95 `35.552 ms`，端到端平均提速 `2.3×`（经网关 `/api/chat` 测量，含助手与 A2A 固定开销）。
+- **本机性能基准**（2026-12-20，Windows 单机，同时记录本地 H2 与中间件 MySQL/RabbitMQ/Redis 两种模式，详见 [benchmarks.md](docs/benchmarks.md)）：
+  - **本地模式**：同步入库 P50 `9.511 ms` / P95 `14.098 ms`；异步受理（提交→PENDING，LocalOrderDispatcher）P50 `20.108 ms` / P95 `23.795 ms`；明细实时聚合单日 P50 `10.517 ms` / P95 `20.148 ms` 对比日汇总表单日查询 P50 `0.254 ms` / P95 `0.848 ms`，近 7 日明细聚合 P50 `31.591 ms` / P95 `44.764 ms` 对比日汇总看板查询 P50 `0.169 ms` / P95 `0.425 ms`；FAQ 缓存未命中 P50 `32.066 ms` / P95 `214.591 ms`，命中 P50 `28.041 ms` / P95 `36.068 ms`，平均提速 `2.62×`。
+  - **中间件模式**（WSL Docker 六容器 + 本地 BM25）：同步入库 P50 `26.008 ms` / P95 `32.497 ms`；RabbitMQ 异步受理 P50 `37.58 ms` / P95 `49.134 ms`；明细实时聚合单日 P50 `20.333 ms` / P95 `21.695 ms` 对比日汇总表单日查询 P50 `0.563 ms` / P95 `0.841 ms`，近 7 日明细聚合 P50 `95.343 ms` / P95 `98.353 ms` 对比日汇总看板查询 P50 `0.593 ms` / P95 `0.87 ms`；Redis FAQ 缓存未命中 P50 `54.813 ms` / P95 `209.201 ms`，命中 P50 `52.031 ms` / P95 `68.631 ms`，平均提速 `1.67×`。
 - **端到端与界面**：本地无 Docker 冒烟（含网关静态/路由、多方案、缓存失效、拒保 422、人工复核出单、锁价快照、延迟关单、槽位边界、策略/缓存标记）与无头浏览器桌面 1440px/移动 390px 离线+实时巡检通过；中间件/全栈七容器验证结果见[实测记录](docs/verification.md)。
 
 ## 已知边界

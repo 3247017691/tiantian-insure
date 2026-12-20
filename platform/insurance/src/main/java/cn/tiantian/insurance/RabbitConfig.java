@@ -89,7 +89,7 @@ class RabbitConfig {
         return BindingBuilder.bind(closeQueue()).to(closeExchange()).with(CLOSE_KEY);
     }
 
-    /** 明确保持字符串明文负载，避免其它 JSON 转换器把订单号加上引号与类型头。 */
+    /** 明确保持字符串明文负载，避免其它 JSON 转换器把投保单号加上引号与类型头。 */
     @Bean
     MessageConverter messageConverter() {
         return new SimpleMessageConverter();

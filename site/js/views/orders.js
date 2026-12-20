@@ -8,7 +8,7 @@ import {
   badge,
   toast,
   errorText,
-  STATE_LABELS,
+  stateLabel,
   statusTone,
 } from '../ui.js'
 import { renderSnapshot } from './snapshot.js'
@@ -38,7 +38,7 @@ function renderProgress(order) {
       h('span', {
         class: cls,
         dataset: { node: code },
-        text: `${STATE_LABELS[code] || code} ${code}`,
+        text: stateLabel(code),
       })
     )
   })
@@ -48,7 +48,7 @@ function renderProgress(order) {
       h('span', {
         class: 'progress-node active danger',
         dataset: { node: 'CLOSED' },
-        text: `${STATE_LABELS.CLOSED} CLOSED`,
+        text: stateLabel('CLOSED'),
       })
     )
   }
@@ -110,10 +110,10 @@ export function mount(root, app) {
     clear(countsBox)
     const groups = [
       ['全部', orders.length, 'neutral'],
-      ['待支付', orders.filter((o) => o.state === 'PENDING').length, 'warning'],
-      ['待人工核保', orders.filter((o) => o.state === 'UNDERWRITING_REVIEW').length, 'review'],
-      ['已出单', orders.filter((o) => o.state === 'ISSUED').length, 'success'],
-      ['已关闭', orders.filter((o) => o.state === 'CLOSED').length, 'muted'],
+      [stateLabel('PENDING'), orders.filter((o) => o.state === 'PENDING').length, 'warning'],
+      [stateLabel('UNDERWRITING_REVIEW'), orders.filter((o) => o.state === 'UNDERWRITING_REVIEW').length, 'review'],
+      [stateLabel('ISSUED'), orders.filter((o) => o.state === 'ISSUED').length, 'success'],
+      [stateLabel('CLOSED'), orders.filter((o) => o.state === 'CLOSED').length, 'muted'],
     ]
     for (const [label, count, tone] of groups) {
       countsBox.append(h('span', { class: `badge badge-${tone}`, text: `${label} ${count}` }))
@@ -190,7 +190,7 @@ export function mount(root, app) {
     const badgeNode = h('span', {
       class: `badge badge-${statusTone(order.state)} state-badge`,
       dataset: { state: order.state },
-      text: `${STATE_LABELS[order.state] || order.state} · ${order.state}`,
+      text: stateLabel(order.state),
     })
     const top = h(
       'div',
@@ -223,7 +223,7 @@ export function mount(root, app) {
       card.append(
         h('div', {
           class: 'review-hint',
-          text: '等待运营人工审核：审核通过后流转为 PENDING 并重置支付过期窗口，审核拒绝则关单（CLOSED）。待人工核保期间禁止模拟支付与支付宝沙箱下单。',
+          text: '等待运营人工审核：审核通过后流转为 PENDING 并重置支付过期窗口；审核拒绝或复核超时（到达 expires 截止时间）则关单为 CLOSED。待人工核保期间禁止模拟支付与支付宝沙箱下单。',
         })
       )
     }

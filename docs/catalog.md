@@ -19,7 +19,7 @@
 
 `rate` 在保障类中表示基础年费率（每 1 元保额），在理财储蓄类中表示年累积利率。`highRisk` 为“职业等级下限 / 该等级及以上的保额上限”。`periods` 为合法的“保障期间 / 缴费期间”组合（年）。
 
-| 产品 | 名称 | 险种 | 方案 | 方案名 | rate | 等待期(天) | 免赔额 | 投保金额范围/步长 | 年龄 | 职业等级上限 | highRisk | periods |
+| 产品 | 名称 | 险种分类 | 方案 | 方案名 | rate | 等待期(天) | 免赔额 | 投保金额范围/步长 | 年龄 | 职业等级上限 | highRisk | periods |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `harbor` | 晴湾住院医疗险 | `HEALTH` | `harbor-basic` | 基础版 | 0.0010 | 30 | 1000.00 | 1000–500000 / 1000 | 18–60 | 3 | 3 / 200000 | 1/1 |
 | `harbor` | 晴湾住院医疗险 | `HEALTH` | `harbor-plus` | 尊享版 | 0.0014 | 30 | 0.00 | 1000–1000000 / 1000 | 18–60 | 4 | 4 / 300000 | 1/1 |
@@ -118,7 +118,7 @@
 
 试算请求 `POST /api/quote` 字段：`product`、`planId`、`age`、`gender`（`MALE`/`FEMALE`）、`occupationClass`（1–4）、`socialInsurance`（布尔）、`coveragePeriod`、`paymentPeriod`、`amount`。为兼容旧版，`planId` 省略时选该产品排序第一的启用方案；`gender` 省略为 `MALE`、`occupationClass` 省略为 `1`、`socialInsurance` 省略为 `true`；两个期间都省略时选方案第一个合法期间组合；仅提供一个期间返回 400。
 
-1. **策略路由**：按产品 `kind` 查策略注册表路由到 `PROTECTION` 或 `SAVINGS` 处理器，新增险种只需注册新的策略实现。
+1. **策略路由**：按产品 `kind` 查策略注册表路由到 `PROTECTION` 或 `SAVINGS` 处理器，新增险种分类只需注册新的策略实现。
 2. **参数预处理**：依次校验产品启用、方案存在且属于该产品且启用、年龄边界、金额范围与步长（`amount % amountStep == 0`）、性别与职业等级 1–4、职业等级上限、高危职业保额上限、期间组合合法；非法返回 HTTP 400，响应体 `{"code":"BAD_REQUEST","message":"..."}`。
 3. **系数预处理**：分别命中 `AGE_BAND`（区间包含年龄）、`GENDER`、`OCCUPATION_CLASS`、`SOCIAL_INSURANCE`、`COVERAGE_PERIOD`、`PAYMENT_PERIOD`，累乘后保留 6 位小数（`HALF_UP`）得到 `totalFactor`，并返回六个 `factors` 明细（`dimension`、`dimensionLabel`、`value`、`displayValue`、`multiplier`）。
 4. **保费/给付计算**（金额统一保留 2 位小数 `HALF_UP`）：
@@ -158,7 +158,7 @@
 - `PUT|POST /api/admin/plans/{planId}/factors`：新增或修改因子，请求体 `{"dimension":"AGE_BAND","value":"26-30","multiplier":1.2}`。
 - `PUT|POST /api/admin/plans/{planId}/factors/{dimension}/{value}`：按路径指定维度与取值更新因子乘数，请求体 `{"multiplier":1.2}`。
 - `PUT /api/admin/plans/{planId}/enabled`：上下架方案，请求体 `{"enabled": false}`。
-- `PUT /api/products`：旧版兼容接口；更新产品名称、险种、启用状态，并把 `rate` 写入该产品排序第一的方案（新产品会生成 `{id}-default` 默认方案与完整因子表）。
+- `PUT /api/products`：旧版兼容接口；更新产品名称、险种分类、启用状态，并把 `rate` 写入该产品排序第一的方案（新产品会生成 `{id}-default` 默认方案与完整因子表）。
 
 运营接口校验的非法配置包括：方案/责任标识格式、负费率或零费率、负免赔额、金额上下限或步长、年龄上下限、职业等级范围为 1–4、高危职业阈值与上限、期间组合（正整数、缴费不超保障、不重复）、责任给付比例（0–1）、未知因子维度、非法因子取值（性别、年龄段、职业等级、社保、期间）及非正因子乘数。
 

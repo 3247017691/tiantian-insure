@@ -1,12 +1,12 @@
 package cn.tiantian.rule;
 
+import cn.tiantian.common.domain.UnderwritingDecision;
 import cn.tiantian.common.error.ApiException;
 import cn.tiantian.common.error.ErrorCode;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -14,8 +14,6 @@ import org.springframework.stereotype.Service;
 /** 核保规则服务业务编排：产品目录校验、核保范围查询、URule 评估与记录持久化。 */
 @Service
 class UnderwritingService {
-    private static final Set<String> DECISIONS = Set.of("APPROVED", "MANUAL_REVIEW", "DECLINED");
-
     record EvaluateCommand(
             String visitorId,
             String productId,
@@ -83,9 +81,8 @@ class UnderwritingService {
         facts.put("admitted", command.admitted());
         facts.put("diseasesText", normalizeDiseases(diseases));
         RuleEngine.Outcome outcome = engine.evaluate(RuleEngine.productAsset(productId), facts);
-        if (outcome.decision() == null || !DECISIONS.contains(outcome.decision())) {
-            throw new IllegalStateException("核保规则未给出有效结论: " + outcome.decision());
-        }
+        UnderwritingDecision decision = UnderwritingDecision.parse(outcome.decision())
+                .orElseThrow(() -> new IllegalStateException("核保规则未给出有效结论: " + outcome.decision()));
         if (outcome.reason() == null || outcome.reason().isBlank() || outcome.firedRules().isEmpty()) {
             throw new IllegalStateException("核保规则缺少命中说明");
         }
@@ -99,7 +96,7 @@ class UnderwritingService {
                 command.occupationClass(),
                 command.admitted(),
                 diseases,
-                outcome.decision(),
+                decision.name(),
                 outcome.firedRules(),
                 outcome.reason(),
                 createdAt,

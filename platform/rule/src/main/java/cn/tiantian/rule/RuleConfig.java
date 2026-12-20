@@ -25,9 +25,9 @@ class RuleConfig {
     }
 
     @Bean
-    ToolCallbackProvider tools(Screening screening, UnderwritingTools underwritingTools) {
+    ToolCallbackProvider tools(UnderwritingTools underwritingTools) {
         return MethodToolCallbackProvider.builder()
-                .toolObjects(screening, underwritingTools)
+                .toolObjects(underwritingTools)
                 .build();
     }
 }
