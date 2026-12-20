@@ -8,6 +8,7 @@ import java.net.URLDecoder;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.SecureRandom;
 import java.security.Signature;
 import java.util.Base64;
 import java.util.HashMap;
@@ -51,7 +52,7 @@ class SandboxTest {
     private static KeyPair generate() {
         try {
             var gen = KeyPairGenerator.getInstance("RSA");
-            gen.initialize(2048);
+            gen.initialize(3072, new SecureRandom());
             return gen.generateKeyPair();
         } catch (GeneralSecurityException ex) {
             throw new IllegalStateException(ex);

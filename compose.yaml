@@ -33,7 +33,7 @@ services:
     environment:
       RABBITMQ_DEFAULT_USER: tiantian
       RABBITMQ_DEFAULT_PASS: ${STACK_PASSWORD:?}
-    ports: ["127.0.0.1:15672:5672"]
+    ports: ["127.0.0.1:15672:5672","127.0.0.1:15674:15672"]
     volumes: ["rabbit-data:/var/lib/rabbitmq"]
   nacos:
     image: nacos/nacos-server:v2.4.3

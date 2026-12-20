@@ -18,11 +18,23 @@ const path = require('node:path')
 const ROOT = path.resolve(__dirname, '..')
 const SITE = path.join(ROOT, 'site')
 const SHOTS = path.join(ROOT, '.runtime', 'ui-check')
-const PUPPETEER_PATH =
-  process.env.PUPPETEER_CORE || 'C:/Temp/pptr/node_modules/puppeteer-core'
+const PUPPETEER_PATH = process.env.PUPPETEER_CORE || 'puppeteer-core'
 const CHROME_PATH =
-  process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
-const puppeteer = require(PUPPETEER_PATH)
+  process.env.CHROME_PATH ||
+  (process.platform === 'win32'
+    ? 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+    : process.platform === 'darwin'
+      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+      : '/usr/bin/google-chrome')
+let puppeteer
+try {
+  puppeteer = require(PUPPETEER_PATH)
+} catch (err) {
+  console.error(
+    '无法加载 puppeteer-core：请设置 PUPPETEER_CORE 指向本地 puppeteer-core 目录，或在仓库外安装后重试。'
+  )
+  process.exit(1)
+}
 
 const args = process.argv.slice(2)
 const LIVE = args.includes('--live')
@@ -1434,7 +1446,18 @@ async function testReportDesktop(page) {
     50
   )
   const benchmarks = await text(page, '#report-benchmarks')
-  assert.match(benchmarks, /尚未接入|性能基准/)
+  assert.match(contentText, /性能基准/)
+  assert.match(benchmarks, /生成时间/)
+  const benchmarkRows = await page.$$eval(
+    '#report-benchmarks-table tbody tr',
+    (nodes) => nodes.length
+  )
+  assert.ok(benchmarkRows >= 6, `benchmark table rows expected >= 6, got ${benchmarkRows}`)
+  assert.match(benchmarks, /同步入库/)
+  assert.match(benchmarks, /实时聚合/)
+  assert.match(benchmarks, /未命中/)
+  assert.match(benchmarks, /P50/)
+  assert.match(benchmarks, /P95/)
   await noOverflow(page, 'desktop report')
   await shot(page, 'desktop-report.png')
 }
