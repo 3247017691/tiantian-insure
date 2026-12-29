@@ -7,8 +7,9 @@ import {
   badge,
   STATE_LABELS,
   statusTone,
+  decisionMeta,
 } from '../ui.js'
-import { DECISION_LABELS, KIND_META } from '../engine/catalog-data.js'
+import { KIND_META } from '../engine/catalog-data.js'
 
 function kv(label, value) {
   return h('div', {}, h('span', { text: label }), h('span', { class: 'break', text: value }))
@@ -202,24 +203,26 @@ export function renderSnapshot(snapshot) {
   const uw = snapshot.underwriting
   if (uw) {
     const decision = uw.decision || ''
+    const meta = decisionMeta(decision)
+    const tone =
+      meta.tone === 'danger'
+        ? 'danger'
+        : meta.tone === 'warning'
+          ? 'review'
+          : meta.tone === 'success'
+            ? 'success'
+            : 'neutral'
     body.append(
       section(
         '核保结论引用',
         h(
           'div',
           { class: 'badge-row' },
-          badge(
-            `${DECISION_LABELS[decision] || decision} · ${decision}`,
-            decision === 'DECLINED'
-              ? 'danger'
-              : decision === 'MANUAL_REVIEW'
-                ? 'review'
-                : 'success'
-          ),
+          badge(`${meta.label} · ${decision}`, tone),
           h('span', { class: 'mono break', text: uw.underwritingId || '' })
         ),
         grid([
-          ['核保结论', `${DECISION_LABELS[decision] || decision}（${decision}）`],
+          ['核保结论', `${meta.label}（${decision}）`],
           ['结论说明', uw.summary || '—'],
           ['命中规则', (uw.matchedRules || []).join('、') || '—'],
           ['阳性禁忌疾病', uw.diseases?.length ? uw.diseases.join('、') : '无'],
@@ -243,5 +246,5 @@ export function snapshotSummary(snapshot) {
   const uw = snapshot.underwriting
   return `${plan.name || plan.id || '方案'} · ${params.age ?? '—'} 岁 · ${params.occupationClass ?? '—'} 类 · ¥${money(
     snapshot.premium
-  )}${uw ? ` · 核保 ${DECISION_LABELS[uw.decision] || uw.decision}` : ''}`
+  )}${uw ? ` · 核保 ${decisionMeta(uw.decision).label}` : ''}`
 }

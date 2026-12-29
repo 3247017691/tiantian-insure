@@ -6,9 +6,9 @@ import {
   toast,
   errorText,
   formatTime,
+  decisionMeta,
 } from '../ui.js'
 import { openDrawer } from './evidence.js'
-import { DECISION_LABELS } from '../engine/catalog-data.js'
 
 const INTENTS = [
   { key: 'knowledge', label: 'knowledge', title: '条款知识问答与证据溯源' },
@@ -59,10 +59,8 @@ function ensureChat(app) {
 }
 
 function acceptanceBadge(decision) {
-  if (decision === 'APPROVED') return badge('标准承保', 'success')
-  if (decision === 'MANUAL_REVIEW') return badge('人工复核', 'warning')
-  if (decision === 'DECLINED') return badge('拒保', 'danger')
-  return badge(decision || '未知', 'neutral')
+  const meta = decisionMeta(decision)
+  return badge(meta.label || decision || '未知', meta.tone)
 }
 
 function renderSlotCard(result, onChoose) {
@@ -104,18 +102,15 @@ function renderSlotCard(result, onChoose) {
 }
 
 function renderResultCard(card, onApply) {
+  const meta = decisionMeta(card.decision)
   const toneClass =
-    card.decision === 'DECLINED'
-      ? ' declined'
-      : card.decision === 'MANUAL_REVIEW'
-        ? ' review'
-        : ''
+    meta.tone === 'danger' ? ' declined' : meta.tone === 'warning' ? ' review' : ''
   const node = h('div', {
     class: `uw-card${toneClass}`,
     dataset: { decision: card.decision || '' },
   })
   const actions = h('div', { class: 'badge-row' })
-  if (card.canApply) {
+  if (meta.canApply) {
     actions.append(
       h('button', {
         type: 'button',
@@ -154,7 +149,7 @@ function renderResultCard(card, onApply) {
         {},
         h('span', { text: 'decision' }),
         h('b', {
-          text: `${card.decisionLabel || DECISION_LABELS[card.decision] || ''}（${card.decision}）`,
+          text: `${card.decisionLabel || meta.label}（${card.decision}）`,
         })
       ),
       h(

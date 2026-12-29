@@ -88,15 +88,17 @@ class RedissonLockProviderTest {
     }
 
     @Test
-    void reportsConflictWhenLockIsNotAcquired() {
+    void returnsNoopHandleWhenLockIsNotAcquired() {
         var fake = new FakeRedisson();
         fake.acquireResult = false;
         var provider = new RedissonLockProvider(fake.client(), 50, 1000);
 
-        ApiException exception = assertThrows(ApiException.class,
-                () -> provider.acquire("visitor-1", "key-1"));
-        assertEquals(ErrorCode.CONFLICT, exception.errorCode());
+        try (var handle = provider.acquire("visitor-1", "key-1")) {
+            assertNotNull(handle);
+        }
+        assertEquals(1, fake.requestedNames.size());
         assertEquals(0, fake.unlockAttempts.get());
+        assertEquals(0, fake.held.get());
     }
 
     @Test

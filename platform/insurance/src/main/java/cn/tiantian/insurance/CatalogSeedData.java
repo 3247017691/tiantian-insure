@@ -264,8 +264,10 @@ final class CatalogSeedData {
             paymentValues.add(String.valueOf(p.paymentPeriod()));
         }
         return factors.stream()
-                .filter(f -> !"COVERAGE_PERIOD".equals(f.dimension()) || coverageValues.contains(f.value()))
-                .filter(f -> !"PAYMENT_PERIOD".equals(f.dimension()) || paymentValues.contains(f.value()))
+                .filter(f -> !FactorDimensions.COVERAGE_PERIOD.name().equals(f.dimension())
+                        || coverageValues.contains(f.value()))
+                .filter(f -> !FactorDimensions.PAYMENT_PERIOD.name().equals(f.dimension())
+                        || paymentValues.contains(f.value()))
                 .toList();
     }
 

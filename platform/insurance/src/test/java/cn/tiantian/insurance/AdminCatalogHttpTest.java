@@ -259,6 +259,49 @@ class AdminCatalogHttpTest {
         assertMoney("200.00", quoteLegacy("legacy-demo", 30, 100000).get("premium"));
         assertMoney("0.0020", get("/api/products/legacy-demo").getBody()
                 .get("plans").get(0).get("rate"));
+
+        // 与方案费率共用同一校验与精度：允许 >0.1 且不超过 1，并保留 6 位小数。
+        legacy.put("rate", new BigDecimal("0.75"));
+        assertEquals(200, callRaw(HttpMethod.PUT, "/api/products", legacy, ADMIN).getStatusCode().value());
+        assertMoney("0.750000", get("/api/products/legacy-demo").getBody()
+                .get("plans").get(0).get("rate"));
+        legacy.put("rate", new BigDecimal("1.000000"));
+        assertEquals(200, callRaw(HttpMethod.PUT, "/api/products", legacy, ADMIN).getStatusCode().value());
+        legacy.put("rate", new BigDecimal("1.000001"));
+        assertBadRequest(HttpMethod.PUT, "/api/products", legacy, "不超过 1");
+        legacy.put("rate", new BigDecimal("0.0000001"));
+        assertBadRequest(HttpMethod.PUT, "/api/products", legacy, "6 位小数");
+        legacy.put("rate", new BigDecimal("0"));
+        assertBadRequest(HttpMethod.PUT, "/api/products", legacy, "大于 0");
+    }
+
+    @Test
+    void legacyProductUpdateWritesRateToFirstSortedPlan() {
+        JsonNode before = get("/api/products/grove").getBody();
+        assertNotNull(before);
+        assertEquals(2, before.get("plans").size());
+        String firstId = before.get("plans").get(0).get("id").asText();
+        String secondId = before.get("plans").get(1).get("id").asText();
+        BigDecimal secondRate = before.get("plans").get(1).get("rate").decimalValue();
+
+        Map<String, Object> legacy = new LinkedHashMap<>();
+        legacy.put("id", "grove");
+        legacy.put("name", "青林定期寿险");
+        legacy.put("kind", "LIFE");
+        legacy.put("rate", new BigDecimal("0.5"));
+        legacy.put("enabled", true);
+        ResponseEntity<String> updated = callRaw(HttpMethod.PUT, "/api/products", legacy, ADMIN);
+        assertEquals(200, updated.getStatusCode().value(), updated.getBody());
+
+        JsonNode after = get("/api/products/grove").getBody();
+        assertNotNull(after);
+        assertEquals(2, after.get("plans").size());
+        assertEquals(firstId, after.get("plans").get(0).get("id").asText());
+        assertEquals(secondId, after.get("plans").get(1).get("id").asText());
+        assertMoney("0.5", after.get("plans").get(0).get("rate"));
+        assertEquals(0, secondRate.compareTo(
+                after.get("plans").get(1).get("rate").decimalValue()),
+                "legacy PUT must only update the first sorted plan");
     }
 
     private Map<String, Object> validNewPlan(String id) {

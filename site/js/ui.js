@@ -208,8 +208,8 @@ export function stateLabel(state) {
   return descriptor ? `${state} · ${descriptor}` : String(state || '')
 }
 
-export const DECISION_TONES = {
-  APPROVED: 'success',
-  MANUAL_REVIEW: 'warning',
-  DECLINED: 'danger',
-}
+export {
+  DECISION_LABELS,
+  DECISION_TONES,
+  decisionMeta,
+} from './engine/catalog-data.js'

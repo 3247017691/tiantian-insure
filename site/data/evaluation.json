@@ -45,7 +45,8 @@
     "torch_threads": "2",
     "cache_backend": "MemoryCache",
     "bge_model": "BAAI/bge-m3",
-    "rerank_model": "BAAI/bge-reranker-large"
+    "rerank_model": "BAAI/bge-reranker-large",
+    "cache_timing_note": "50 题消融的缓存计时使用知识服务进程内 MemoryCache；中间件模式 Redis FAQ 缓存结果见 docs/benchmarks.md。"
   },
   "merged_from": [
     ".runtime/eval/bm25.json",

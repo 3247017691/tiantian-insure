@@ -71,6 +71,34 @@ export function productDetail(catalog, productId) {
   }
 }
 
+export function highRiskLimitViolation(plan, occupationClass, amount) {
+  if (
+    plan?.highRiskOccupation == null ||
+    plan?.highRiskAmountCap == null ||
+    occupationClass < plan.highRiskOccupation ||
+    amount <= plan.highRiskAmountCap
+  ) {
+    return null
+  }
+  return `高危职业（职业等级 ${plan.highRiskOccupation} 级及以上）保额上限为 ${plan.highRiskAmountCap} 元`
+}
+
+export function validateHighRiskConfig(occupation, amountCap, occupationMax, amountMax) {
+  if ((occupation == null) !== (amountCap == null)) {
+    throw bad('高危职业等级与保额上限需同时配置')
+  }
+  if (occupation == null) return null
+  const occValue = Number(occupation)
+  if (!Number.isInteger(occValue) || occValue < 1 || occValue > 4 || occValue > occupationMax) {
+    throw bad('高危职业等级需为 1 至 4 且不超过职业等级上限')
+  }
+  const capValue = Number(amountCap)
+  if (!Number.isInteger(capValue) || capValue <= 0 || capValue > amountMax) {
+    throw bad('高危职业保额上限必须大于 0 且不超过方案保额上限')
+  }
+  return { highRiskOccupation: occValue, highRiskAmountCap: capValue }
+}
+
 export function planDetail(plan) {
   const periods = [...(plan.periodOptions || [])].sort(
     (a, b) =>
@@ -185,16 +213,8 @@ function preprocessParams(plan, input) {
       `职业等级 ${occupationClass} 超出该保障方案上限 ${plan.occupationMax}`
     )
   }
-  if (
-    plan.highRiskOccupation != null &&
-    plan.highRiskAmountCap != null &&
-    occupationClass >= plan.highRiskOccupation &&
-    amount > plan.highRiskAmountCap
-  ) {
-    throw bad(
-      `高危职业（职业等级 ${plan.highRiskOccupation} 级及以上）保额上限为 ${plan.highRiskAmountCap} 元`
-    )
-  }
+  const highRiskViolation = highRiskLimitViolation(plan, occupationClass, amount)
+  if (highRiskViolation) throw bad(highRiskViolation)
 
   const socialInsurance =
     input.socialInsurance == null

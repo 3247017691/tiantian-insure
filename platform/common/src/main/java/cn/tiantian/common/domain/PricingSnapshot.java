@@ -63,7 +63,7 @@ public record PricingSnapshot(
             int occupationClass,
             boolean admitted,
             List<String> diseases,
-            String decision,
+            UnderwritingDecision decision,
             List<String> matchedRules,
             String summary,
             long createdAt,

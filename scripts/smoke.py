@@ -41,50 +41,49 @@ def assert_locked_snapshot(before, after, expected_premium=360):
 
 def verify_rabbitmq(password):
     """通过 RabbitMQ HTTP Management API 检查队列、延迟 TTL/DLX 参数与绑定。"""
-    base = os.getenv("RABBIT_MANAGEMENT_URL", "http://127.0.0.1:15674")
-    auth = ("tiantian", password)
-    overview = httpx.get(f"{base}/api/overview", auth=auth, trust_env=False, timeout=15)
-    overview.raise_for_status()
-    queues_response = httpx.get(f"{base}/api/queues", auth=auth, trust_env=False, timeout=15)
-    queues_response.raise_for_status()
-    queues = {queue["name"]: queue for queue in queues_response.json()}
-    expected_queues = ("tiantian.apply", "tiantian.close", "tiantian.close.delay")
-    for name in expected_queues:
-        assert name in queues, f"RabbitMQ 缺少队列 {name}: {sorted(queues)}"
-    delay = queues["tiantian.close.delay"]
-    arguments = delay.get("arguments") or {}
-    ttl_ms = arguments.get("x-message-ttl")
-    assert ttl_ms is not None and int(ttl_ms) > 0, f"延迟队列缺少有效 TTL: {arguments}"
-    assert arguments.get("x-dead-letter-exchange") == "tiantian.close.exchange", arguments
-    assert arguments.get("x-dead-letter-routing-key") == "close", arguments
-    ttl_env = os.getenv("APP_TTL", "")
-    if ttl_env.isdigit():
-        assert int(ttl_ms) == int(ttl_env) * 1000, (
-            f"延迟队列 TTL {ttl_ms} 与 APP_TTL={ttl_env} 不一致"
-        )
-    exchanges_response = httpx.get(
-        f"{base}/api/exchanges", auth=auth, trust_env=False, timeout=15
-    )
-    exchanges_response.raise_for_status()
-    exchanges = {exchange["name"] for exchange in exchanges_response.json()}
-    for name in (
-        "tiantian.apply.exchange",
-        "tiantian.close.exchange",
-        "tiantian.close.delay.exchange",
-    ):
-        assert name in exchanges, f"RabbitMQ 缺少交换机 {name}"
-    bindings = httpx.get(
-        f"{base}/api/bindings", auth=auth, trust_env=False, timeout=15
-    )
-    if bindings.status_code == 404:
-        bindings = httpx.get(
-            f"{base}/api/bindings/%2F", auth=auth, trust_env=False, timeout=15
-        )
-    bindings.raise_for_status()
-    pairs = {
-        (row.get("source"), row.get("destination"), row.get("routing_key"))
-        for row in bindings.json()
-    }
+    # 管理端仅绑定本机回环地址；主机与端口固定，避免受环境变量注入影响。
+    with httpx.Client(
+        base_url="http://127.0.0.1:15674",
+        auth=("tiantian", password),
+        trust_env=False,
+        timeout=15,
+    ) as client:
+        overview = client.get("/api/overview")
+        overview.raise_for_status()
+        queues_response = client.get("/api/queues")
+        queues_response.raise_for_status()
+        queues = {queue["name"]: queue for queue in queues_response.json()}
+        expected_queues = ("tiantian.apply", "tiantian.close", "tiantian.close.delay")
+        for name in expected_queues:
+            assert name in queues, f"RabbitMQ 缺少队列 {name}: {sorted(queues)}"
+        delay = queues["tiantian.close.delay"]
+        arguments = delay.get("arguments") or {}
+        ttl_ms = arguments.get("x-message-ttl")
+        assert ttl_ms is not None and int(ttl_ms) > 0, f"延迟队列缺少有效 TTL: {arguments}"
+        assert arguments.get("x-dead-letter-exchange") == "tiantian.close.exchange", arguments
+        assert arguments.get("x-dead-letter-routing-key") == "close", arguments
+        ttl_env = os.getenv("APP_TTL", "")
+        if ttl_env.isdigit():
+            assert int(ttl_ms) == int(ttl_env) * 1000, (
+                f"延迟队列 TTL {ttl_ms} 与 APP_TTL={ttl_env} 不一致"
+            )
+        exchanges_response = client.get("/api/exchanges")
+        exchanges_response.raise_for_status()
+        exchanges = {exchange["name"] for exchange in exchanges_response.json()}
+        for name in (
+            "tiantian.apply.exchange",
+            "tiantian.close.exchange",
+            "tiantian.close.delay.exchange",
+        ):
+            assert name in exchanges, f"RabbitMQ 缺少交换机 {name}"
+        bindings = client.get("/api/bindings")
+        if bindings.status_code == 404:
+            bindings = client.get("/api/bindings/%2F")
+        bindings.raise_for_status()
+        pairs = {
+            (row.get("source"), row.get("destination"), row.get("routing_key"))
+            for row in bindings.json()
+        }
     for expected in (
         ("tiantian.apply.exchange", "tiantian.apply", "apply"),
         ("tiantian.close.exchange", "tiantian.close", "close"),
@@ -250,25 +249,30 @@ def check():
     admin = {"X-Admin": admin_token} if admin_token else None
 
     # 网关路由与静态工作台资源。
-    page = httpx.get(base + "/", trust_env=False, timeout=30)
-    assert page.status_code == 200 and "<html" in page.text.lower(), page.text[:200]
-    for path, needle in (
-        ("/app.js", "./js/main.js"),
-        ("/js/main.js", "import"),
-        ("/js/views/report.js", "renderReport"),
-        ("/style.css", "--"),
-    ):
-        asset = httpx.get(base + path, trust_env=False, timeout=30)
-        assert asset.status_code == 200 and needle in asset.text, f"网关静态资源异常: {path}"
-    benchmarks_json = httpx.get(base + "/data/benchmarks.json", trust_env=False, timeout=30)
-    assert benchmarks_json.status_code == 200 and "benchmarks" in benchmarks_json.json(), (
-        "网关未托管 data/benchmarks.json"
-    )
-    with httpx.stream(
-        "GET", base + "/sse", trust_env=False, timeout=httpx.Timeout(10.0)
-    ) as sse:
-        assert sse.status_code == 200, f"/sse 网关路由异常: HTTP {sse.status_code}"
-        assert "text/event-stream" in sse.headers.get("content-type", ""), dict(sse.headers)
+    with httpx.Client(
+        base_url="http://127.0.0.1:8180",
+        trust_env=False,
+        timeout=30,
+    ) as site:
+        page = site.get("/")
+        assert page.status_code == 200 and "<html" in page.text.lower(), page.text[:200]
+        for path, needle in (
+            ("/app.js", "./js/main.js"),
+            ("/js/main.js", "import"),
+            ("/js/views/report.js", "renderReport"),
+            ("/style.css", "--"),
+        ):
+            asset = site.get(path)
+            assert asset.status_code == 200 and needle in asset.text, (
+                f"网关静态资源异常: {path}"
+            )
+        benchmarks_json = site.get("/data/benchmarks.json")
+        assert benchmarks_json.status_code == 200 and "benchmarks" in benchmarks_json.json(), (
+            "网关未托管 data/benchmarks.json"
+        )
+        with site.stream("GET", "/sse", timeout=httpx.Timeout(10.0)) as sse:
+            assert sse.status_code == 200, f"/sse 网关路由异常: HTTP {sse.status_code}"
+            assert "text/event-stream" in sse.headers.get("content-type", ""), dict(sse.headers)
     print("网关静态工作台、业务 API 路由与 /sse 规则路由验证通过")
 
     with httpx.Client(

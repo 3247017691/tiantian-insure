@@ -5,7 +5,14 @@ import {
   sortFactors,
 } from './catalog-data.js'
 import { ApiError } from './errors.js'
-import { quote, listProducts, productDetail, findProduct, planDetail } from './pricing.js'
+import {
+  quote,
+  listProducts,
+  productDetail,
+  findProduct,
+  planDetail,
+  validateHighRiskConfig,
+} from './pricing.js'
 import { evaluateRules, scopeFor } from './underwriting.js'
 import { OfflineAdvisor } from './advisor.js'
 import { uuid } from '../ui.js'
@@ -64,7 +71,6 @@ function freshState() {
     history: seedHistory(),
     knownPlans: {},
     chat: {},
-    seqa: 0,
   }
 }
 
@@ -91,6 +97,23 @@ function loadState() {
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value))
+}
+
+function underwritingReference(record) {
+  return {
+    underwritingId: record.underwritingId,
+    visitorId: record.visitorId,
+    productId: record.productId,
+    age: record.age,
+    occupationClass: record.occupationClass,
+    admitted: record.admitted,
+    diseases: [...record.diseases],
+    decision: record.decision,
+    matchedRules: [...record.matchedRules],
+    summary: record.summary,
+    createdAt: record.createdAt,
+    expiresAt: record.expiresAt,
+  }
 }
 
 export class OfflineEngine {
@@ -413,20 +436,7 @@ export class OfflineEngine {
       } else {
         throw new ApiError(422, 'UNPROCESSABLE_ENTITY', `核保结论无效: ${record.decision}`)
       }
-      underwritingRef = {
-        underwritingId: record.underwritingId,
-        visitorId: record.visitorId,
-        productId: record.productId,
-        age: record.age,
-        occupationClass: record.occupationClass,
-        admitted: record.admitted,
-        diseases: [...record.diseases],
-        decision: record.decision,
-        matchedRules: [...record.matchedRules],
-        summary: record.summary,
-        createdAt: record.createdAt,
-        expiresAt: record.expiresAt,
-      }
+      underwritingRef = underwritingReference(record)
     }
     const existing = (this.state.orders || []).find(
       (order) => order.visitor === this.visitor && order.requestId === requestKey
@@ -758,22 +768,15 @@ export class OfflineEngine {
       next.occupationMax = value
     }
     if (command.highRiskOccupation !== undefined || command.highRiskAmountCap !== undefined) {
-      const occ = command.highRiskOccupation
-      const cap = command.highRiskAmountCap
-      if ((occ == null) !== (cap == null)) {
-        throw new ApiError(400, 'BAD_REQUEST', '高危职业等级与保额上限需同时配置')
-      }
-      if (occ != null) {
-        const occValue = Number(occ)
-        const capValue = Number(cap)
-        if (!Number.isInteger(occValue) || occValue < 1 || occValue > 4 || occValue > next.occupationMax) {
-          throw new ApiError(400, 'BAD_REQUEST', '高危职业等级需为 1 至 4 且不超过职业等级上限')
-        }
-        if (!Number.isInteger(capValue) || capValue <= 0 || capValue > next.amountMax) {
-          throw new ApiError(400, 'BAD_REQUEST', '高危职业保额上限必须大于 0 且不超过方案保额上限')
-        }
-        next.highRiskOccupation = occValue
-        next.highRiskAmountCap = capValue
+      const limit = validateHighRiskConfig(
+        command.highRiskOccupation,
+        command.highRiskAmountCap,
+        next.occupationMax,
+        next.amountMax
+      )
+      if (limit) {
+        next.highRiskOccupation = limit.highRiskOccupation
+        next.highRiskAmountCap = limit.highRiskAmountCap
       }
     }
     if (command.enabled != null) next.enabled = Boolean(command.enabled)
@@ -876,20 +879,7 @@ export class OfflineEngine {
       amount: 300000,
     })
     const now = Date.now()
-    const underwriting = {
-      underwritingId: record.underwritingId,
-      visitorId: record.visitorId,
-      productId: record.productId,
-      age: record.age,
-      occupationClass: record.occupationClass,
-      admitted: record.admitted,
-      diseases: [...record.diseases],
-      decision: record.decision,
-      matchedRules: [...record.matchedRules],
-      summary: record.summary,
-      createdAt: record.createdAt,
-      expiresAt: record.expiresAt,
-    }
+    const underwriting = underwritingReference(record)
     const order = {
       id: uuid(),
       visitor: demoVisitor,

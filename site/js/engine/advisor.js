@@ -2,6 +2,7 @@ import {
   KIND_META,
   PRODUCT_SHORT_NAMES,
   PRODUCT_NAMES,
+  decisionMeta,
 } from './catalog-data.js'
 import {
   findEntries,
@@ -379,10 +380,13 @@ export class OfflineAdvisor {
       detail = { id: product.id, name: product.name, plans: [] }
     }
     const card = uw.buildResultCard(scope, slots, record, detail)
-    const parts = [`核保结论：${card.decisionLabel}（${card.decision}）。${card.summary}。`]
-    if (card.decision === 'APPROVED') {
+    const meta = decisionMeta(card.decision)
+    const parts = [
+      `核保结论：${card.decisionLabel || meta.label}（${card.decision}）。${card.summary}。`,
+    ]
+    if (meta.tone === 'success') {
       parts.push('可一键带入投保参数继续提交投保单。')
-    } else if (card.decision === 'MANUAL_REVIEW') {
+    } else if (meta.canApply) {
       parts.push('提交投保单后将进入待人工核保，运营审核通过后方可支付。')
     } else {
       parts.push('不可继续提交投保单。')

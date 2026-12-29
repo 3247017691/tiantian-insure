@@ -1,6 +1,7 @@
 package cn.tiantian.insurance;
 
 import cn.tiantian.common.dispatch.OrderDispatcher;
+import cn.tiantian.common.domain.OrderState;
 import cn.tiantian.common.domain.OrderView;
 import cn.tiantian.common.domain.QuoteRequest;
 import java.util.List;
@@ -79,7 +80,7 @@ class OrderDispatchSignalTest {
         UUID visitor = UUID.randomUUID();
         UUID key = UUID.randomUUID();
         OrderView created = orders.submit(visitor, key, new QuoteRequest("harbor", 30, 300000));
-        assertEquals("QUEUED", created.state());
+        assertEquals(OrderState.QUEUED, created.state());
         assertEquals(List.of(created.id()), dispatcher.dispatched,
                 "submission must immediately publish the apply message");
         assertTrue(dispatcher.scheduledClose.isEmpty(), "submission must not schedule close");
@@ -90,7 +91,7 @@ class OrderDispatchSignalTest {
         assertTrue(dispatcher.scheduledClose.isEmpty(), "re-dispatch must not schedule close");
 
         orders.accept(created.id());
-        assertEquals("PENDING", orders.get(created.id(), visitor).state());
+        assertEquals(OrderState.PENDING, orders.get(created.id(), visitor).state());
         assertEquals(List.of(created.id()), dispatcher.scheduledClose);
 
         orders.accept(created.id());
@@ -105,17 +106,17 @@ class OrderDispatchSignalTest {
         String underwriting = RULES.manualReview(visitor.toString(), "harbor", 30, 1);
         OrderView created = orders.submit(visitor, key,
                 new QuoteRequest("harbor", 30, 300000).withUnderwritingId(underwriting));
-        assertEquals("UNDERWRITING_REVIEW", created.state());
+        assertEquals(OrderState.UNDERWRITING_REVIEW, created.state());
         assertTrue(dispatcher.dispatched.isEmpty(), "manual review must not enter the apply queue");
         assertTrue(dispatcher.scheduledClose.isEmpty(), "manual review must not schedule close");
 
         orders.compensate();
-        assertEquals("UNDERWRITING_REVIEW", orders.get(created.id(), visitor).state());
+        assertEquals(OrderState.UNDERWRITING_REVIEW, orders.get(created.id(), visitor).state());
         assertTrue(dispatcher.scheduledClose.isEmpty());
 
         long before = System.currentTimeMillis();
         OrderView approved = orders.approve(created.id());
-        assertEquals("PENDING", approved.state());
+        assertEquals(OrderState.PENDING, approved.state());
         assertTrue(approved.expires() >= before + 899_000,
                 "approval must reset expiry to now + ttl, expires=" + approved.expires());
         assertEquals(List.of(created.id()), dispatcher.scheduledClose);
@@ -131,9 +132,9 @@ class OrderDispatchSignalTest {
         String underwriting = RULES.manualReview(visitor.toString(), "harbor", 30, 1);
         OrderView created = orders.submit(visitor, UUID.randomUUID(),
                 new QuoteRequest("harbor", 30, 300000).withUnderwritingId(underwriting));
-        assertEquals("UNDERWRITING_REVIEW", created.state());
+        assertEquals(OrderState.UNDERWRITING_REVIEW, created.state());
 
-        assertEquals("CLOSED", orders.reject(created.id()).state());
+        assertEquals(OrderState.CLOSED, orders.reject(created.id()).state());
         assertTrue(dispatcher.scheduledClose.isEmpty());
     }
 }

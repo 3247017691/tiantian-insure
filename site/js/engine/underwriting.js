@@ -1,6 +1,6 @@
 import {
   UNDERWRITING_SCOPES,
-  DECISION_LABELS,
+  decisionMeta,
   PRODUCT_SHORT_NAMES,
   PRODUCT_NAMES,
 } from './catalog-data.js'
@@ -672,11 +672,12 @@ export function buildResultCard(scope, slots, record, detail) {
     underwritingId: record?.underwritingId,
   }
   if (defaultPlanId) order.planId = defaultPlanId
+  const meta = decisionMeta(decision)
   return {
     type: 'underwriting_result',
     underwritingId: record?.underwritingId,
     decision,
-    decisionLabel: DECISION_LABELS[decision] || decision,
+    decisionLabel: meta.label,
     summary: record?.summary || '',
     matchedRules: [...(record?.matchedRules || [])],
     productId,
@@ -687,7 +688,7 @@ export function buildResultCard(scope, slots, record, detail) {
     diseases: [...diseases],
     createdAt: record?.createdAt,
     expiresAt: record?.expiresAt,
-    canApply: decision === 'APPROVED' || decision === 'MANUAL_REVIEW',
+    canApply: meta.canApply,
     defaultPlanId,
     planId: defaultPlanId,
     plans,

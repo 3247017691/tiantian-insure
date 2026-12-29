@@ -1,5 +1,6 @@
 package cn.tiantian.insurance;
 
+import cn.tiantian.common.domain.OrderState;
 import cn.tiantian.common.domain.QuoteRequest;
 import java.math.BigDecimal;
 import java.util.UUID;
@@ -81,6 +82,6 @@ class FlowTest {
         db.update("UPDATE application_order SET expires=0 WHERE id=?", order.id());
         assertFalse(orders.confirm(order.id(), order.premium()));
         orders.compensate();
-        assertEquals("CLOSED", orders.get(order.id(), visitor).state());
+        assertEquals(OrderState.CLOSED, orders.get(order.id(), visitor).state());
     }
 }

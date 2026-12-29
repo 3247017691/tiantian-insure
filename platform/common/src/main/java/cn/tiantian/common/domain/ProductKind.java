@@ -11,6 +11,9 @@ public enum ProductKind {
     ANNUITY("储蓄年金", "SAVINGS"),
     PENSION("养老年金", "SAVINGS");
 
+    public static final String CATEGORY_PROTECTION = "PROTECTION";
+    public static final String CATEGORY_SAVINGS = "SAVINGS";
+
     private final String label;
     private final String category;
 

@@ -9,10 +9,10 @@ import {
   toast,
   errorText,
   badge,
+  decisionMeta,
 } from '../ui.js'
 import {
   KIND_META,
-  DECISION_LABELS,
   PRODUCT_SHORT_NAMES,
 } from '../engine/catalog-data.js'
 
@@ -133,8 +133,7 @@ function planSummaryText(plan) {
   return `${plan.name} · 费率 ${plan.rate} · 等待期 ${plan.waitDays} 天 · 免赔额 ${money(plan.deductible)} 元`
 }
 
-function renderPlanCard(plan, selected, onSelect) {
-  const kind = plan.productId === 'tide' || plan.productId === 'pine'
+function renderPlanCard(plan, isSavings, selected, onSelect) {
   const card = h('div', {
     class: `plan-card${selected ? ' selected' : ''}`,
     dataset: { plan: plan.id },
@@ -164,7 +163,7 @@ function renderPlanCard(plan, selected, onSelect) {
     h(
       'div',
       { class: 'kv-grid' },
-      h('div', {}, h('span', { text: kind ? '年利率' : '基础费率' }), h('span', { text: String(plan.rate) })),
+      h('div', {}, h('span', { text: isSavings ? '年利率' : '基础费率' }), h('span', { text: String(plan.rate) })),
       h('div', {}, h('span', { text: '等待期' }), h('span', { text: `${plan.waitDays} 天` })),
       h('div', {}, h('span', { text: '免赔额' }), h('span', { text: `¥ ${money(plan.deductible)}` })),
       h(
@@ -466,9 +465,10 @@ export function mount(root, app) {
 
   function renderPlans() {
     clear(compare)
+    const isSavings = product?.category === 'SAVINGS'
     for (const plan of plans) {
       compare.append(
-        renderPlanCard(plan, plan.id === state.planId, () => selectPlan(plan.id))
+        renderPlanCard(plan, isSavings, plan.id === state.planId, () => selectPlan(plan.id))
       )
     }
   }
@@ -665,8 +665,9 @@ export function mount(root, app) {
     const underwriting = state.underwriting
     if (!underwriting) return
     const decision = underwriting.decision || 'APPROVED'
+    const meta = decisionMeta(decision)
     const toneClass =
-      decision === 'DECLINED' ? ' danger' : decision === 'MANUAL_REVIEW' ? ' warn' : ''
+      meta.tone === 'danger' ? ' danger' : meta.tone === 'warning' ? ' warn' : ''
     const banner = h(
       'div',
       { class: `underwriting-banner${toneClass}`, id: 'q-underwriting' },
@@ -675,7 +676,7 @@ export function mount(root, app) {
         { class: 'underwriting-banner-head' },
         h(
           'b',
-          { text: `已带入核保结论 · ${underwriting.decisionLabel || DECISION_LABELS[decision] || decision}` }
+          { text: `已带入核保结论 · ${underwriting.decisionLabel || meta.label || decision}` }
         ),
         h('button', {
           type: 'button',
