@@ -120,10 +120,7 @@ class CatalogAdminService {
         ProductKind kind = ProductKind.parse(command.kind())
                 .orElseThrow(() -> bad("险种分类不支持: " + command.kind()));
         if (command.enabled() == null) throw bad("启用状态不能为空");
-        if (command.rate() == null || command.rate().signum() <= 0 || command.rate().scale() > 6
-                || command.rate().compareTo(new BigDecimal("0.1")) > 0) {
-            throw bad("费率必须大于 0 且不超过 0.1，最多 6 位小数");
-        }
+        validateRate(command.rate());
         BigDecimal rate = scaleRate(command.rate());
         ProductRecord existing = repo.findProduct(id).orElse(null);
         mutateAndEvict(id, () -> {
@@ -208,18 +205,8 @@ class CatalogAdminService {
 
         Integer highRiskOccupation = inherit(cmd.highRiskOccupation(), existing, PlanRecord::highRiskOccupation);
         Integer highRiskAmountCap = inherit(cmd.highRiskAmountCap(), existing, PlanRecord::highRiskAmountCap);
-        if ((highRiskOccupation == null) != (highRiskAmountCap == null)) {
-            throw bad("高危职业等级与保额上限需同时配置");
-        }
-        if (highRiskOccupation != null) {
-            if (highRiskOccupation < 1 || highRiskOccupation > 4
-                    || highRiskOccupation > occupationMax) {
-                throw bad("高危职业等级需为 1 至 4 且不超过职业等级上限");
-            }
-            if (highRiskAmountCap <= 0 || highRiskAmountCap > amountMax) {
-                throw bad("高危职业保额上限必须大于 0 且不超过方案保额上限");
-            }
-        }
+        HighRiskOccupationLimit highRisk = HighRiskOccupationLimit.validate(
+                highRiskOccupation, highRiskAmountCap, occupationMax, amountMax);
 
         Boolean enabled = inherit(cmd.enabled(), existing, PlanRecord::enabled);
         if (enabled == null) enabled = Boolean.TRUE;
@@ -230,7 +217,7 @@ class CatalogAdminService {
         PlanRecord plan = new PlanRecord(id, productId, name, enabled, rate, waitDays,
                 deductible.setScale(2, java.math.RoundingMode.HALF_UP),
                 amountMin, amountMax, amountStep, ageMin, ageMax, occupationMax,
-                highRiskOccupation, highRiskAmountCap, sortOrder);
+                highRisk.occupation(), highRisk.amountCap(), sortOrder);
         return new ResolvedPlan(plan, coverages, periods);
     }
 
@@ -296,7 +283,7 @@ class CatalogAdminService {
     }
 
     private void insertDefaultPlan(String productId, ProductKind kind, BigDecimal rate) {
-        boolean savings = "SAVINGS".equals(kind.category());
+        boolean savings = ProductKind.CATEGORY_SAVINGS.equals(kind.category());
         int coveragePeriod = savings ? 5 : 1;
         int paymentPeriod = savings ? 5 : 1;
         String planId = productId + "-default";
@@ -308,17 +295,17 @@ class CatalogAdminService {
                 "基础保障", "默认保障责任", new BigDecimal("1.0000"), 1));
         repo.insertPeriod(planId, new PeriodRecord(coveragePeriod, paymentPeriod, 1));
         List<FactorRecord> factors = new ArrayList<>(List.of(
-                new FactorRecord("AGE_BAND", "18-60", new BigDecimal("1.000000")),
-                new FactorRecord("GENDER", "MALE", new BigDecimal("1.000000")),
-                new FactorRecord("GENDER", "FEMALE", new BigDecimal("1.000000")),
-                new FactorRecord("OCCUPATION_CLASS", "1", new BigDecimal("1.000000")),
-                new FactorRecord("OCCUPATION_CLASS", "2", new BigDecimal("1.000000")),
-                new FactorRecord("OCCUPATION_CLASS", "3", new BigDecimal("1.000000")),
-                new FactorRecord("OCCUPATION_CLASS", "4", new BigDecimal("1.000000")),
-                new FactorRecord("SOCIAL_INSURANCE", "YES", new BigDecimal("1.000000")),
-                new FactorRecord("SOCIAL_INSURANCE", "NO", new BigDecimal("1.000000")),
-                new FactorRecord("COVERAGE_PERIOD", String.valueOf(coveragePeriod), new BigDecimal("1.000000")),
-                new FactorRecord("PAYMENT_PERIOD", String.valueOf(paymentPeriod), new BigDecimal("1.000000"))));
+                new FactorRecord(FactorDimensions.AGE_BAND.name(), "18-60", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.GENDER.name(), "MALE", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.GENDER.name(), "FEMALE", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.OCCUPATION_CLASS.name(), "1", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.OCCUPATION_CLASS.name(), "2", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.OCCUPATION_CLASS.name(), "3", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.OCCUPATION_CLASS.name(), "4", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.SOCIAL_INSURANCE.name(), "YES", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.SOCIAL_INSURANCE.name(), "NO", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.COVERAGE_PERIOD.name(), String.valueOf(coveragePeriod), new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.PAYMENT_PERIOD.name(), String.valueOf(paymentPeriod), new BigDecimal("1.000000"))));
         for (FactorRecord factor : factors) repo.insertFactor(planId, factor);
     }
 

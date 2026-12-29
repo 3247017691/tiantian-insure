@@ -1,6 +1,7 @@
 package cn.tiantian.insurance;
 
 import cn.tiantian.common.api.RequestHeaders;
+import cn.tiantian.common.domain.OrderState;
 import cn.tiantian.common.error.ApiException;
 import cn.tiantian.common.error.ErrorCode;
 import com.alipay.api.AlipayApiException;
@@ -51,7 +52,7 @@ class Sandbox {
             throws Exception {
         var order = orders.get(id.toString(), visitor);
         long mins = (order.expires() - System.currentTimeMillis()) / 60000;
-        if (!order.state().equals(OrderState.PENDING.name()) || mins < 1) throw new ApiException(ErrorCode.CONFLICT);
+        if (order.state() != OrderState.PENDING || mins < 1) throw new ApiException(ErrorCode.CONFLICT);
         var req = new AlipayTradePagePayRequest();
         req.setNotifyUrl(notifyUrl);
         req.setBizContent(new ObjectMapper().writeValueAsString(Map.of(

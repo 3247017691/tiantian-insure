@@ -158,7 +158,7 @@
 - `PUT|POST /api/admin/plans/{planId}/factors`：新增或修改因子，请求体 `{"dimension":"AGE_BAND","value":"26-30","multiplier":1.2}`。
 - `PUT|POST /api/admin/plans/{planId}/factors/{dimension}/{value}`：按路径指定维度与取值更新因子乘数，请求体 `{"multiplier":1.2}`。
 - `PUT /api/admin/plans/{planId}/enabled`：上下架方案，请求体 `{"enabled": false}`。
-- `PUT /api/products`：旧版兼容接口；更新产品名称、险种分类、启用状态，并把 `rate` 写入该产品排序第一的方案（新产品会生成 `{id}-default` 默认方案与完整因子表）。
+- `PUT /api/products`：旧版兼容接口；更新产品名称、险种分类、启用状态，并把 `rate` 写入该产品排序第一的方案（按 `sort_order`、`id` 排序，不区分启用状态；新产品会生成 `{id}-default` 默认方案与完整因子表）。`rate` 与方案费率使用同一校验：必须大于 0 且不超过 1，最多 6 位小数，超出返回 400。
 
 运营接口校验的非法配置包括：方案/责任标识格式、负费率或零费率、负免赔额、金额上下限或步长、年龄上下限、职业等级范围为 1–4、高危职业阈值与上限、期间组合（正整数、缴费不超保障、不重复）、责任给付比例（0–1）、未知因子维度、非法因子取值（性别、年龄段、职业等级、社保、期间）及非正因子乘数。
 

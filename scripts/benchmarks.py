@@ -339,13 +339,44 @@ def run_aggregate_helper(dataset, iterations, warmup, mode, timeout=300):
             raise RuntimeError("聚合基准输出不是合法 JSON: " + lines[-1][:500]) from exc
 
 
-def benchmark_order(base_url, iterations, warmup, mode):
+def benchmark_order_sync(base_url, iterations, warmup, mode):
+    """Measure the opt-in sync accept baseline (APP_SYNC_ACCEPT=true): POST returns PENDING directly."""
+    middleware = uses_middleware(mode)
+    timeout = httpx.Timeout(90.0 if middleware else 30.0, connect=10.0)
+    samples = []
+    with httpx.Client(trust_env=False, timeout=timeout) as client:
+        for index in range(iterations + warmup):
+            visitor = str(uuid.uuid4())
+            key = str(uuid.uuid4())
+            headers = {"X-Visitor": visitor, "Idempotency-Key": key}
+            start = time.perf_counter()
+            response = client.post(
+                f"{base_url}/api/orders", headers=headers, json=ORDER_PAYLOAD
+            )
+            elapsed = (time.perf_counter() - start) * 1000.0
+            if response.status_code != 202:
+                raise RuntimeError(
+                    f"同步受理基线失败: HTTP {response.status_code} {response.text[:300]}"
+                )
+            order = response.json()
+            state = order.get("state")
+            if state != "PENDING":
+                raise RuntimeError(
+                    "同步受理基线要求 POST /api/orders 直接返回 PENDING"
+                    f"（当前 {state}）；请确认启动保险服务时设置 APP_SYNC_ACCEPT=true"
+                )
+            if index >= warmup:
+                samples.append(elapsed)
+    return summarize(samples)
+
+
+def benchmark_order(base_url, iterations, warmup, mode, sync_accept_ms=None):
     middleware = uses_middleware(mode)
     mode_label = {"local": "本地模式", "middleware": "中间件模式", "full": "全栈模式"}[mode]
     case_label = (
-        f"{mode_label} · n={iterations} · MySQL + RabbitMQ 异步受理 · 本机回环"
+        f"{mode_label} · n={iterations} · MySQL + RabbitMQ 异步受理 + 同步受理基线 · 本机回环"
         if middleware
-        else f"{mode_label} · n={iterations} · 本地 H2 + JVM 调度器 · 本机回环"
+        else f"{mode_label} · n={iterations} · 本地 H2 + JVM 调度器 + 同步受理基线 · 本机回环"
     )
     polling_ms = 2
     timeout = httpx.Timeout(90.0 if middleware else 30.0, connect=10.0)
@@ -411,26 +442,40 @@ def benchmark_order(base_url, iterations, warmup, mode):
         "submit_ms": submit,
         "accept_total_ms": total,
         "accept_increment_ms": increment,
+        "sync_accept_ms": sync_accept_ms,
     }
     rows = []
-    for name, stats, note in (
-        (
-            "同步入库（POST /api/orders 同步写库返回）",
-            submit,
-            "同步入库 = POST /api/orders 完成幂等锁、试算与锁价快照写库并同步返回；含 HTTP 回环",
-        ),
-        (
-            "异步受理（提交→PENDING，含队列/调度器消费）",
-            total,
-            "提交→PENDING 全流程；"
-            + ("经 RabbitMQ tiantian.apply 队列消费" if middleware else "经 LocalOrderDispatcher JVM 调度器"),
-        ),
-        (
-            "异步受理增量（提交响应→PENDING）",
-            increment,
-            f"提交响应到 PENDING 的差值，轮询间隔 {polling_ms} ms，含轮询开销",
-        ),
-    ):
+    order_items = []
+    if sync_accept_ms is not None:
+        order_items.append(
+            (
+                "同步受理基线（POST 直接返回 PENDING，APP_SYNC_ACCEPT=true）",
+                sync_accept_ms,
+                "同步基线：保险服务开启 app.sync-accept 时，POST /api/orders 内直接执行 accept 将 QUEUED→PENDING，"
+                "不经过队列/调度器；仍包含 HTTP 回环、幂等锁、四步试算、锁价快照写库与状态条件更新",
+            )
+        )
+    order_items.extend(
+        [
+            (
+                "同步入库（POST /api/orders 仅写库返回 QUEUED）",
+                submit,
+                "异步默认路径下的 POST /api/orders 耗时：完成幂等锁、试算与锁价快照写库并返回 QUEUED；含 HTTP 回环",
+            ),
+            (
+                "异步受理（提交→PENDING，含队列/调度器消费）",
+                total,
+                "异步默认路径：提交→PENDING 全流程；"
+                + ("经 RabbitMQ tiantian.apply 队列消费" if middleware else "经 LocalOrderDispatcher JVM 调度器"),
+            ),
+            (
+                "异步受理增量（提交响应→PENDING）",
+                increment,
+                f"异步提交响应到 PENDING 的差值，轮询间隔 {polling_ms} ms，含轮询开销",
+            ),
+        ]
+    )
+    for name, stats, note in order_items:
         for metric in ("P50", "P95"):
             rows.append(
                 {
@@ -685,8 +730,8 @@ class StackManager:
         self.no_start = no_start
         self.skip_build = skip_build
         self.process = None
-        self.log_handle = None
-        self.log_path = RUNTIME / "benchmarks-stack.log"
+        self.log_file = None
+        self.env_overrides = {}
 
     def _http_ready(self):
         try:
@@ -700,14 +745,21 @@ class StackManager:
             return False
 
     def _log_text(self):
-        if not self.log_path.is_file():
+        if self.log_file is None:
             return ""
         try:
-            return self.log_path.read_text(encoding="utf8", errors="replace")
+            self.log_file.flush()
+            position = self.log_file.tell()
+            self.log_file.seek(0)
+            raw = self.log_file.read()
+            self.log_file.seek(position)
+            return raw.decode("utf8", errors="replace")
         except OSError:
             return ""
 
-    def ensure(self):
+    def ensure(self, env_overrides=None):
+        if env_overrides is not None:
+            self.env_overrides = dict(env_overrides)
         if self.no_start:
             return
         if self._http_ready():
@@ -720,13 +772,14 @@ class StackManager:
             command.append("--middleware")
         if self.skip_build:
             command.append("--skip-build")
-        env = dict(os.environ, PYTHONUTF8="1")
-        self.log_handle = open(self.log_path, "w", encoding="utf8")
+        env = dict(os.environ, PYTHONUTF8="1", **self.env_overrides)
+        # 子进程输出写入临时文件句柄，不落盘到可预测路径。
+        self.log_file = tempfile.TemporaryFile(mode="w+b")
         self.process = subprocess.Popen(
             command,
             cwd=ROOT,
             env=env,
-            stdout=self.log_handle,
+            stdout=self.log_file,
             stderr=subprocess.STDOUT,
         )
         deadline = time.time() + 900
@@ -741,7 +794,7 @@ class StackManager:
                 return
             time.sleep(1)
         self.stop()
-        raise RuntimeError("启动测试栈超时，日志见 .runtime/benchmarks-stack.log")
+        raise RuntimeError("启动测试栈超时，请检查启动日志")
 
     def stop(self):
         process = self.process
@@ -776,12 +829,12 @@ class StackManager:
                 except Exception:
                     pass
             self.process = None
-        if self.log_handle is not None:
+        if self.log_file is not None:
             try:
-                self.log_handle.close()
+                self.log_file.close()
             except Exception:
                 pass
-            self.log_handle = None
+            self.log_file = None
 
 
 def build_payload(args, environment, details, rows):
@@ -797,9 +850,12 @@ def build_payload(args, environment, details, rows):
             order_iterations=order["iterations"],
             order_warmup=order["warmup"],
             order_poll_interval_ms=order["poll_interval_ms"],
+            order_sync_accept_measured=order.get("sync_accept_ms") is not None,
         )
         pieces.append(
-            f"投保单 {order['iterations']} 次迭代（预热 {order['warmup']}，轮询 {order['poll_interval_ms']} ms）"
+            f"投保单 {order['iterations']} 次迭代（预热 {order['warmup']}，轮询 {order['poll_interval_ms']} ms，"
+            + ("含同步受理基线" if order.get("sync_accept_ms") is not None else "无同步受理基线")
+            + "）"
         )
     if "aggregate" in details:
         aggregate = details["aggregate"]
@@ -951,12 +1007,19 @@ def _measurement_method(lines, details, env):
             if mode in {"middleware", "full"}
             else "本地模式由 `LocalOrderDispatcher` JVM 调度器完成异步受理。"
         )
+        sync_note = (
+            "「同步受理基线」由脚本另行以 `APP_SYNC_ACCEPT=true` 启动同一测试栈测量：`POST /api/orders` 在返回前直接执行 "
+            "`accept` 将 `QUEUED` 置为 `PENDING`，不经过队列或调度器。"
+            if details["order"].get("sync_accept_ms") is not None
+            else "本次运行未测量同步受理基线（`--no-start` 复用已启动栈时不重启切换 `APP_SYNC_ACCEPT`）。"
+        )
         lines += [
-            "### 1. 同步入库 vs 异步受理",
+            "### 1. 同步受理基线 vs 异步受理",
             "",
-            "经网关 `POST /api/orders` 提交虚构投保单：「同步入库」为 `POST /api/orders` 同步完成幂等锁、四步试算、"
+            "经网关 `POST /api/orders` 提交虚构投保单：「同步入库」为异步默认路径下 `POST /api/orders` 同步完成幂等锁、四步试算、"
             "锁价快照写库并返回 `QUEUED` 的耗时；「异步受理」为从提交开始轮询 `GET /api/orders` 到状态变为 `PENDING` 的总耗时。"
             "「异步受理增量」为提交响应返回到 `PENDING` 的差值。"
+            + sync_note
             + async_backend
             + "轮询本身会引入少量观测开销。",
             "",
@@ -1021,11 +1084,17 @@ def _detail_tables(lines, details):
                 "| 指标 | 样本数 | 平均 | P50 | P95 | 最小 | 最大 |",
                 "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
             ]
-            for label, key in (
-                ("同步入库", "submit_ms"),
-                ("异步受理总耗时", "accept_total_ms"),
-                ("异步受理增量", "accept_increment_ms"),
-            ):
+            order_metrics = []
+            if order.get("sync_accept_ms") is not None:
+                order_metrics.append(("同步受理基线", "sync_accept_ms"))
+            order_metrics.extend(
+                [
+                    ("同步入库（返回 QUEUED）", "submit_ms"),
+                    ("异步受理总耗时", "accept_total_ms"),
+                    ("异步受理增量", "accept_increment_ms"),
+                ]
+            )
+            for label, key in order_metrics:
                 stats = order[key]
                 lines.append(
                     f"| {label} | {stats['count']} | {stats['avg']} | {stats['p50']} | {stats['p95']} | {stats['min']} | {stats['max']} |"
@@ -1078,13 +1147,15 @@ def _repro_and_bounds(lines):
         "## 复现方式",
         "",
         "```bash",
-        "# 本地无 Docker（自动构建/启动本地栈，测量后停止；已构建可加 --skip-build）",
+        "# 本地无 Docker（自动构建/启动本地栈，先测同步受理基线，再以默认异步栈测其余基准；已构建可加 --skip-build）",
         "python scripts/benchmarks.py",
-        "# 复用已启动的本地栈",
+        "# 复用已启动的默认异步本地栈（不重启，仅测异步路径）",
         "python scripts/benchmarks.py --no-start",
-        "# 中间件模式（WSL Docker + 6 容器 + 本地 BM25；先启动或由脚本自动启动本地 profile 全栈服务）",
+        "# 中间件模式（WSL Docker + 6 容器 + 本地 BM25；自动启动时同样先测同步受理基线）",
+        "TT_WSL_DISTRO=Ubuntu COMPOSE_PROJECT_NAME=tti_v2_bench python scripts/benchmarks.py --middleware --skip-build",
+        "TT_WSL_DISTRO=Ubuntu COMPOSE_PROJECT_NAME=tti_v2_bench python scripts/start.py --middleware --down",
+        "# 复用已启动的默认异步中间件栈（不重启，仅测异步路径）",
         "python scripts/benchmarks.py --middleware --skip-build --no-start",
-        "python scripts/start.py --middleware --down",
         "# 全栈模式（7 容器 + Milvus/BGE/模型，需已启动或提供模型环境变量）",
         "python scripts/benchmarks.py --full --skip-build --no-start",
         "# 合并本地与中间件/全栈报告（写入 site/data/benchmarks.json 与 docs/benchmarks.md）",
@@ -1098,7 +1169,7 @@ def _repro_and_bounds(lines):
         "",
         "- 以上均为本机单机、回环 HTTP 与合成明细数据测量，不是生产压测，也不能推导线上 SLA 或真实容量。",
         "- 延迟受本机 CPU、内存、JDK/Python 版本、容器是否在 WSL 中运行以及后台负载影响；重复运行会得到相近但不完全一致的分布。",
-        "- 「同步入库」为同步 POST /api/orders 请求耗时；「异步受理」为提交→PENDING（本地为 LocalOrderDispatcher，中间件/全栈为 RabbitMQ `tiantian.apply`）。",
+        "- 「同步受理基线」为 `APP_SYNC_ACCEPT=true` 时 POST /api/orders 内直接受理并返回 PENDING 的耗时；「同步入库」为默认异步路径下 POST 仅写库返回 QUEUED 的耗时；「异步受理」为提交→PENDING（本地为 LocalOrderDispatcher，中间件/全栈为 RabbitMQ `tiantian.apply`）。",
         "- `site/data/benchmarks.json` 与本报告由同一次运行或 `--merge-inputs` 合并生成，字段 `environment`/`runs`/`conditions`/`details` 保留运行模式与完整样本，便于复核。",
         "",
     ]
@@ -1305,12 +1376,21 @@ def main(argv=None):
     rows = []
     stack = None
     try:
+        stack = StackManager(base_url, mode, args.no_start, args.skip_build)
+        sync_accept_ms = None
+        if run_order and not args.no_start:
+            # 单独以 APP_SYNC_ACCEPT=true 拉起一次测试栈，测量直接写入 PENDING 的同步基线。
+            stack.ensure({"APP_SYNC_ACCEPT": "true"})
+            sync_accept_ms = benchmark_order_sync(
+                base_url, args.iterations, args.order_warmup, mode
+            )
+            stack.stop()
         if run_order or run_faq:
-            stack = StackManager(base_url, mode, args.no_start, args.skip_build)
-            stack.ensure()
+            stack.ensure({"APP_SYNC_ACCEPT": "false"})
         if run_order:
             order_details, order_rows = benchmark_order(
-                base_url, args.iterations, args.order_warmup, mode
+                base_url, args.iterations, args.order_warmup, mode,
+                sync_accept_ms=sync_accept_ms,
             )
             details["order"] = order_details
             rows.extend(order_rows)

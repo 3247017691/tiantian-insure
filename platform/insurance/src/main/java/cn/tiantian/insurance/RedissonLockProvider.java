@@ -38,9 +38,17 @@ final class RedissonLockProvider implements LockProvider {
             throw new ApiException(ErrorCode.SERVICE_UNAVAILABLE, "获取分布式锁被中断");
         }
         if (!acquired) {
-            throw new ApiException(ErrorCode.CONFLICT, "并发提交处理中，请稍后重试");
+            // 锁等待超时不应直接返回 409：放弃本次互斥保护，交由数据库联合唯一键与重复查询兜底。
+            return NoopLockHandle.INSTANCE;
         }
         return new RedissonLockHandle(lock);
+    }
+
+    private enum NoopLockHandle implements LockHandle {
+        INSTANCE;
+
+        @Override
+        public void close() {}
     }
 
     private static final class RedissonLockHandle implements LockHandle {

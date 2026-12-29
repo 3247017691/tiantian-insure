@@ -722,3 +722,19 @@ export const DECISION_LABELS = {
   MANUAL_REVIEW: '人工复核',
   DECLINED: '拒保',
 }
+
+export const DECISION_TONES = {
+  APPROVED: 'success',
+  MANUAL_REVIEW: 'warning',
+  DECLINED: 'danger',
+}
+
+export function decisionMeta(decision) {
+  const code = String(decision || '').toUpperCase()
+  return {
+    decision: code,
+    label: DECISION_LABELS[code] || code,
+    tone: DECISION_TONES[code] || 'neutral',
+    canApply: code === 'APPROVED' || code === 'MANUAL_REVIEW',
+  }
+}

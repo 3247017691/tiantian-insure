@@ -295,6 +295,14 @@ def _cn_number(token):
     return total + current
 
 
+def _age_result(value):
+    if value is None:
+        return None, ""
+    if 0 <= value <= 120:
+        return value, ""
+    return None, "年龄需为 0 至 120 的整数。"
+
+
 def _parse_age(text, pending=None):
     raw = normalize(text)
     match = re.search(
@@ -303,19 +311,13 @@ def _parse_age(text, pending=None):
         raw,
     )
     if match:
-        value = int(match.group(1) or match.group(2))
-        if 0 <= value <= 120:
-            return value, ""
-        return None, "年龄需为 0 至 120 的整数。"
+        return _age_result(int(match.group(1) or match.group(2)))
     match = re.search(
         r"我\s*(?:今年|年龄)?\s*(\d{1,3})(?!\s*(?:类|级|岁|周岁|万|元|年))",
         raw,
     )
     if match:
-        value = int(match.group(1))
-        if 0 <= value <= 120:
-            return value, ""
-        return None, "年龄需为 0 至 120 的整数。"
+        return _age_result(int(match.group(1)))
     match = re.search(
         r"(?:年龄|岁数|周岁)[:：]?\s*(?:是|为|有)?\s*"
         r"([一二两三四五六七八九十百零〇]{1,4})\s*(?:岁|周岁)?"
@@ -326,23 +328,16 @@ def _parse_age(text, pending=None):
         token = match.group(1) or match.group(2)
         value = _cn_number(token)
         if value is not None:
-            if 0 <= value <= 120:
-                return value, ""
-            return None, "年龄需为 0 至 120 的整数。"
+            return _age_result(value)
     if pending == "age":
         compact = raw.strip(" \t。.!！?？")
         match = re.fullmatch(r"(\d{1,3})", compact)
         if match:
-            value = int(match.group(1))
-            if 0 <= value <= 120:
-                return value, ""
-            return None, "年龄需为 0 至 120 的整数。"
+            return _age_result(int(match.group(1)))
         if re.fullmatch(r"[一二两三四五六七八九十百零〇]{1,4}", compact):
             value = _cn_number(compact)
             if value is not None:
-                if 0 <= value <= 120:
-                    return value, ""
-                return None, "年龄需为 0 至 120 的整数。"
+                return _age_result(value)
     return None, ""
 
 
@@ -727,6 +722,23 @@ DECISION_LABELS = {
     "DECLINED": "拒保",
 }
 
+DECISION_TONES = {
+    "APPROVED": "success",
+    "MANUAL_REVIEW": "warning",
+    "DECLINED": "danger",
+}
+
+
+def decision_meta(decision):
+    """Return canonical label, UI tone and submit eligibility for a decision code."""
+    code = str(decision or "").upper()
+    return {
+        "decision": code,
+        "label": DECISION_LABELS.get(code, code),
+        "tone": DECISION_TONES.get(code, "neutral"),
+        "canApply": code in {"APPROVED", "MANUAL_REVIEW"},
+    }
+
 _PLAN_SUMMARY_KEYS = (
     "id",
     "productId",
@@ -790,11 +802,12 @@ def build_result_card(scope, slots, record, detail=None):
     }
     if default_plan_id:
         order["planId"] = default_plan_id
+    meta = decision_meta(decision)
     card = {
         "type": "underwriting_result",
         "underwritingId": record.get("underwritingId"),
         "decision": decision,
-        "decisionLabel": DECISION_LABELS.get(decision, decision),
+        "decisionLabel": meta["label"],
         "summary": record.get("summary", ""),
         "matchedRules": list(record.get("matchedRules") or []),
         "productId": product_id,
@@ -805,7 +818,7 @@ def build_result_card(scope, slots, record, detail=None):
         "diseases": list(diseases),
         "createdAt": record.get("createdAt"),
         "expiresAt": record.get("expiresAt"),
-        "canApply": decision in {"APPROVED", "MANUAL_REVIEW"},
+        "canApply": meta["canApply"],
         "defaultPlanId": default_plan_id,
         "planId": default_plan_id,
         "plans": plans,

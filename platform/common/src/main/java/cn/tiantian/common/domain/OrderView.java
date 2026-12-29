@@ -6,13 +6,13 @@ import java.math.BigDecimal;
 public record OrderView(
         String id,
         String title,
-        String state,
+        OrderState state,
         BigDecimal premium,
         long expires,
         String policy,
         PricingSnapshot snapshot) {
     /** 旧版六字段视图兼容构造器。 */
-    public OrderView(String id, String title, String state, BigDecimal premium, long expires, String policy) {
+    public OrderView(String id, String title, OrderState state, BigDecimal premium, long expires, String policy) {
         this(id, title, state, premium, expires, policy, null);
     }
 }

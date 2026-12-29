@@ -2,6 +2,7 @@ package cn.tiantian.insurance;
 
 import cn.tiantian.common.domain.BenefitScheduleYear;
 import cn.tiantian.common.domain.CoverageSummary;
+import cn.tiantian.common.domain.ProductKind;
 import cn.tiantian.common.domain.QuoteResponse;
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -14,12 +15,12 @@ import org.springframework.stereotype.Component;
 class SavingsPricingStrategy implements PricingStrategy {
     @Override
     public Set<String> kinds() {
-        return Set.of("ANNUITY", "PENSION");
+        return Set.of(ProductKind.ANNUITY.name(), ProductKind.PENSION.name());
     }
 
     @Override
     public String category() {
-        return "SAVINGS";
+        return ProductKind.CATEGORY_SAVINGS;
     }
 
     @Override

@@ -1,6 +1,7 @@
 package cn.tiantian.insurance;
 
 import cn.tiantian.common.domain.CoverageSummary;
+import cn.tiantian.common.domain.ProductKind;
 import cn.tiantian.common.domain.QuoteResponse;
 import java.math.BigDecimal;
 import java.util.List;
@@ -12,12 +13,16 @@ import org.springframework.stereotype.Component;
 class ProtectionPricingStrategy implements PricingStrategy {
     @Override
     public Set<String> kinds() {
-        return Set.of("HEALTH", "CRITICAL_ILLNESS", "LIFE", "ACCIDENT");
+        return Set.of(
+                ProductKind.HEALTH.name(),
+                ProductKind.CRITICAL_ILLNESS.name(),
+                ProductKind.LIFE.name(),
+                ProductKind.ACCIDENT.name());
     }
 
     @Override
     public String category() {
-        return "PROTECTION";
+        return ProductKind.CATEGORY_PROTECTION;
     }
 
     @Override

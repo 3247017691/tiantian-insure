@@ -1,6 +1,7 @@
 package cn.tiantian.insurance;
 
 import cn.tiantian.common.dispatch.OrderDispatcher;
+import cn.tiantian.common.domain.OrderState;
 import cn.tiantian.common.domain.OrderView;
 import cn.tiantian.common.domain.PricingSnapshot;
 import cn.tiantian.common.domain.QuoteParameters;
@@ -67,6 +68,7 @@ class Orders {
     private final ObjectMapper json;
     private final long ttl;
     private final long reviewTtl;
+    private final boolean syncAccept;
     private final RowMapper<StoredOrder> rows = (r, i) -> new StoredOrder(
             r.getString("id"),
             r.getString("visitor"),
@@ -90,7 +92,8 @@ class Orders {
             OrderDispatcher dispatcher,
             ObjectMapper json,
             @Value("${app.ttl}") long ttl,
-            @Value("${app.review-ttl:86400}") long reviewTtl) {
+            @Value("${app.review-ttl:86400}") long reviewTtl,
+            @Value("${app.sync-accept:false}") boolean syncAccept) {
         if (ttl <= 0 || reviewTtl <= 0) {
             throw new IllegalStateException("app.ttl 与 app.review-ttl 必须为正数");
         }
@@ -102,6 +105,7 @@ class Orders {
         this.json = json;
         this.ttl = ttl * 1000;
         this.reviewTtl = reviewTtl * 1000;
+        this.syncAccept = syncAccept;
     }
 
     OrderView submit(UUID visitor, UUID key, QuoteRequest in) {
@@ -122,7 +126,7 @@ class Orders {
                     case MANUAL_REVIEW -> OrderState.UNDERWRITING_REVIEW;
                     case DECLINED -> throw new ApiException(ErrorCode.UNPROCESSABLE_ENTITY, "核保结论为拒保，无法投保");
                 };
-                underwriting = reference(record, requestedUnderwritingId);
+                underwriting = reference(record, requestedUnderwritingId, decision);
             }
             long now = System.currentTimeMillis();
             long expires = now + (state == OrderState.UNDERWRITING_REVIEW ? reviewTtl : ttl);
@@ -145,12 +149,19 @@ class Orders {
                 }
                 return view(existing);
             }
-            if (state == OrderState.QUEUED) dispatchOrder(id);
-            return new OrderView(id, quote.name(), stateCode, quote.premium(), expires, null, snapshot);
+            if (state == OrderState.QUEUED) {
+                if (syncAccept) {
+                    accept(id);
+                    return new OrderView(id, quote.name(), OrderState.PENDING,
+                            quote.premium(), expires, null, snapshot);
+                }
+                dispatchOrder(id);
+            }
+            return new OrderView(id, quote.name(), state, quote.premium(), expires, null, snapshot);
         }
     }
 
-    // 未受理的记录同时作为发件箱，本地轮询与 XXL-JOB 兜底扫描都调用这里；消费者用状态条件去重。
+    // QUEUED 记录同时作为发件箱，本地轮询与 XXL-JOB 兜底扫描都调用这里；消费者用状态条件去重。
     void compensate() {
         long now = System.currentTimeMillis();
         db.update("""
@@ -164,7 +175,7 @@ class Orders {
             try {
                 dispatcher.dispatch(id);
             } catch (RuntimeException failure) {
-                log.warn("重新投递待受理投保单失败，等待下次补偿扫描: order={}", id, failure);
+                log.warn("重新投递 QUEUED 投保单失败，等待下次补偿扫描: order={}", id, failure);
             }
         }
     }
@@ -185,7 +196,7 @@ class Orders {
             """, OrderState.PENDING.name(), now + ttl, id, OrderState.UNDERWRITING_REVIEW.name(), now);
         if (changed == 0) {
             closeExpiredReview(id);
-            throw transitionConflict(id, "仅未过期的待人工核保投保单可审核通过");
+            throw transitionConflict(id, "仅未过期的 UNDERWRITING_REVIEW 投保单可审核通过");
         }
         scheduleClose(id);
         return getById(id);
@@ -231,7 +242,7 @@ class Orders {
             UPDATE application_order SET state=?
             WHERE id=? AND state=?
             """, OrderState.CLOSED.name(), id, OrderState.UNDERWRITING_REVIEW.name());
-        if (changed == 0) throw transitionConflict(id, "仅待人工核保的投保单可审核拒绝");
+        if (changed == 0) throw transitionConflict(id, "仅 UNDERWRITING_REVIEW 的投保单可审核拒绝");
         return getById(id);
     }
 
@@ -355,7 +366,7 @@ class Orders {
     }
 
     private static PricingSnapshot.UnderwritingReference reference(
-            RuleClient.UnderwritingRecord record, String requestedId) {
+            RuleClient.UnderwritingRecord record, String requestedId, UnderwritingDecision decision) {
         return new PricingSnapshot.UnderwritingReference(
                 requestedId,
                 record.visitorId(),
@@ -364,7 +375,7 @@ class Orders {
                 record.occupationClass(),
                 Boolean.TRUE.equals(record.admitted()),
                 record.diseases() == null ? List.of() : record.diseases(),
-                record.decision(),
+                decision,
                 record.matchedRules() == null ? List.of() : record.matchedRules(),
                 record.summary() == null ? "" : record.summary(),
                 record.createdAt() == null ? 0L : record.createdAt(),
@@ -372,8 +383,8 @@ class Orders {
     }
 
     private OrderView view(StoredOrder row) {
-        return new OrderView(row.id(), row.title(), row.state(), row.premium(), row.expires(),
-                row.policy(), readSnapshot(row.snapshotJson()));
+        return new OrderView(row.id(), row.title(), OrderState.valueOf(row.state()),
+                row.premium(), row.expires(), row.policy(), readSnapshot(row.snapshotJson()));
     }
 
     private PricingSnapshot readSnapshot(String raw) {

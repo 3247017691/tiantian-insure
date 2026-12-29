@@ -92,10 +92,10 @@ enum FactorDimensions {
             if (low != 0) return low;
             return Integer.compare(Integer.parseInt(ab[1]), Integer.parseInt(bb[1]));
         }
-        if ("GENDER".equals(a) || "GENDER".equals(b)) {
+        if (GENDER.name().equals(a) || GENDER.name().equals(b)) {
             return Boolean.compare(!"MALE".equals(a), !"MALE".equals(b));
         }
-        if ("SOCIAL_INSURANCE".equals(a) || "SOCIAL_INSURANCE".equals(b)) {
+        if (SOCIAL_INSURANCE.name().equals(a) || SOCIAL_INSURANCE.name().equals(b)) {
             return Boolean.compare(!"YES".equals(a), !"YES".equals(b));
         }
         return a.compareTo(b);

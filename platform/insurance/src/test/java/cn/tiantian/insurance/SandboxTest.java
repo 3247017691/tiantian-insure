@@ -1,6 +1,8 @@
 package cn.tiantian.insurance;
 
+import cn.tiantian.common.domain.OrderState;
 import cn.tiantian.common.domain.QuoteRequest;
+import cn.tiantian.common.domain.UnderwritingDecision;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.net.URI;
@@ -44,6 +46,9 @@ class SandboxTest {
     private static final String APP = "test-app";
     private static final String SELLER = "test-merchant";
     private static final String ADMIN = "test-admin-token";
+    // 支付宝 RSA2 验签使用 4096 位 RSA 密钥。
+    private static final String KEY_ALGORITHM = "RSA";
+    private static final int KEY_BITS = 4096;
     private static final KeyPair merchant = generate();
     private static final KeyPair gateway = generate();
     private static final RuleStub RULES = RuleStub.start();
@@ -51,9 +56,9 @@ class SandboxTest {
     // 两端独立生成密钥。测试不把密钥写入文件，也不向外部网关发送请求。
     private static KeyPair generate() {
         try {
-            var gen = KeyPairGenerator.getInstance("RSA");
-            gen.initialize(3072, new SecureRandom());
-            return gen.generateKeyPair();
+            KeyPairGenerator generator = KeyPairGenerator.getInstance(KEY_ALGORITHM);
+            generator.initialize(KEY_BITS, new SecureRandom());
+            return generator.generateKeyPair();
         } catch (GeneralSecurityException ex) {
             throw new IllegalStateException(ex);
         }
@@ -120,7 +125,7 @@ class SandboxTest {
         byte[] signature = Base64.getDecoder().decode(fields.remove("sign"));
         verifier.update(canonical(fields));
         assertTrue(verifier.verify(signature));
-        assertEquals("PENDING", orders.get(id, visitor).state());
+        assertEquals(OrderState.PENDING, orders.get(id, visitor).state());
     }
 
     private String callback(Map<String, String> fields, boolean tamper) throws Exception {
@@ -193,7 +198,7 @@ class SandboxTest {
                 http.postForEntity("/api/orders/" + id + "/sandbox", visitorRequest, String.class).getStatusCode());
         assertEquals(HttpStatus.FORBIDDEN,
                 http.postForEntity("/api/orders/" + id + "/simulate", visitorRequest, String.class).getStatusCode());
-        assertEquals("UNDERWRITING_REVIEW", orders.get(id, reviewVisitor).state());
+        assertEquals(OrderState.UNDERWRITING_REVIEW, orders.get(id, reviewVisitor).state());
 
         HttpHeaders adminHeaders = new HttpHeaders();
         adminHeaders.set("X-Admin", ADMIN);
@@ -215,7 +220,7 @@ class SandboxTest {
         var biz = json.readTree(query.get("biz_content"));
         assertEquals(id, biz.get("out_trade_no").asText());
         assertEquals("360.00", biz.get("total_amount").asText());
-        assertEquals("PENDING", orders.get(id, reviewVisitor).state());
+        assertEquals(OrderState.PENDING, orders.get(id, reviewVisitor).state());
 
         var fields = Map.of(
                 "app_id", APP,
@@ -227,13 +232,13 @@ class SandboxTest {
         assertEquals("success", callback(fields, false));
         assertEquals("success", callback(fields, false));
         var paid = orders.get(id, reviewVisitor);
-        assertEquals("ISSUED", paid.state());
+        assertEquals(OrderState.ISSUED, paid.state());
         String policy = paid.policy();
         assertNotNull(policy);
         assertEquals("TT-" + id, policy);
         assertNotNull(paid.snapshot());
         assertEquals(underwriting, paid.snapshot().underwriting().underwritingId());
-        assertEquals("MANUAL_REVIEW", paid.snapshot().underwriting().decision());
+        assertEquals(UnderwritingDecision.MANUAL_REVIEW, paid.snapshot().underwriting().decision());
         assertEquals(0, new BigDecimal("360.00").compareTo(paid.snapshot().premium()));
     }
 }

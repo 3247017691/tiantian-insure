@@ -1,5 +1,7 @@
 package cn.tiantian.insurance;
 
+import cn.tiantian.common.client.LoadBalancedBaseUrlResolver;
+import cn.tiantian.common.client.RestClientFactory;
 import cn.tiantian.common.error.ApiException;
 import cn.tiantian.common.error.ErrorCode;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
@@ -9,9 +11,7 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.cloud.client.ServiceInstance;
 import org.springframework.cloud.client.loadbalancer.LoadBalancerClient;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.ResourceAccessException;
@@ -38,25 +38,19 @@ class RuleClient {
             Long expiresAt) {}
 
     private final RestClient rest;
-    private final String baseUrl;
-    private final boolean loadBalanced;
-    private final ObjectProvider<LoadBalancerClient> loadBalancer;
+    private final LoadBalancedBaseUrlResolver baseUrls;
 
     RuleClient(
             @Value("${app.rule.base-url:http://127.0.0.1:8184}") String baseUrl,
             @Value("${app.rule.load-balanced:false}") boolean loadBalanced,
             ObjectProvider<LoadBalancerClient> loadBalancer) {
-        this.baseUrl = baseUrl;
-        this.loadBalanced = loadBalanced;
-        this.loadBalancer = loadBalancer;
-        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
-        requestFactory.setConnectTimeout(Duration.ofSeconds(3));
-        requestFactory.setReadTimeout(Duration.ofSeconds(5));
-        this.rest = RestClient.builder().requestFactory(requestFactory).build();
+        this.baseUrls = new LoadBalancedBaseUrlResolver(
+                baseUrl, loadBalanced, loadBalancer, "核保规则服务");
+        this.rest = RestClientFactory.create(Duration.ofSeconds(3), Duration.ofSeconds(5));
     }
 
     Optional<UnderwritingRecord> find(String underwritingId) {
-        String uri = resolveBaseUrl() + "/internal/underwriting/" + underwritingId;
+        String uri = baseUrls.resolve() + "/internal/underwriting/" + underwritingId;
         try {
             UnderwritingRecord record = rest.get()
                     .uri(URI.create(uri))
@@ -85,32 +79,5 @@ class RuleClient {
         } catch (RestClientException malformed) {
             throw new ApiException(ErrorCode.SERVICE_UNAVAILABLE, "无法读取核保规则服务响应");
         }
-    }
-
-    private String resolveBaseUrl() {
-        String trimmed = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
-        if (!loadBalanced) return trimmed;
-        URI uri;
-        try {
-            uri = URI.create(trimmed);
-        } catch (IllegalArgumentException invalid) {
-            throw new ApiException(ErrorCode.SERVICE_UNAVAILABLE, "核保规则服务地址配置不正确");
-        }
-        String serviceId = uri.getHost();
-        if (serviceId == null || serviceId.isBlank()) {
-            throw new ApiException(ErrorCode.SERVICE_UNAVAILABLE, "核保规则服务地址缺少服务名");
-        }
-        LoadBalancerClient client = loadBalancer.getIfAvailable();
-        if (client == null) {
-            throw new ApiException(ErrorCode.SERVICE_UNAVAILABLE, "未启用负载均衡客户端");
-        }
-        ServiceInstance instance = client.choose(serviceId);
-        if (instance == null) {
-            throw new ApiException(ErrorCode.SERVICE_UNAVAILABLE, "无法解析核保规则服务实例: " + serviceId);
-        }
-        String base = (instance.isSecure() ? "https://" : "http://")
-                + instance.getHost() + ":" + instance.getPort();
-        String path = uri.getRawPath();
-        return path == null || path.isEmpty() || "/".equals(path) ? base : base + path;
     }
 }

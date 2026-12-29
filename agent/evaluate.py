@@ -1059,6 +1059,10 @@ def merge_reports(paths):
         environment["rerank_model"] = "BAAI/bge-reranker-large"
     environment.pop("bge_path", None)
     environment.pop("rerank_path", None)
+    environment["cache_timing_note"] = (
+        "50 题消融的缓存计时使用知识服务进程内 MemoryCache；"
+        "中间件模式 Redis FAQ 缓存结果见 docs/benchmarks.md。"
+    )
     merged = {
         "schema_version": 1,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -1488,6 +1492,10 @@ def render_markdown(report):
     )
     lines.append(
         "- 缓存对比：对 3 道代表题先删除对应缓存键执行一次未命中，再立即重复执行一次命中，记录端到端延迟与提速倍数。"
+    )
+    lines.append(
+        "- 缓存后端说明：50 题消融中的缓存计时使用知识服务进程内 `MemoryCache`；"
+        "中间件模式 Redis FAQ 缓存的端到端结果见 `docs/benchmarks.md`。"
     )
     lines.append("")
     lines.append("## 四指标与检索/策略对比")

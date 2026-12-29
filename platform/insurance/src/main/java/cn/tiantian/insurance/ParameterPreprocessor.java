@@ -67,11 +67,10 @@ class ParameterPreprocessor {
         if (occupationClass > plan.occupationMax()) {
             throw bad("职业等级 " + occupationClass + " 超出该保障方案上限 " + plan.occupationMax());
         }
-        if (plan.highRiskOccupation() != null && plan.highRiskAmountCap() != null
-                && occupationClass >= plan.highRiskOccupation()
-                && amount > plan.highRiskAmountCap()) {
-            throw bad("高危职业（职业等级 " + plan.highRiskOccupation() + " 级及以上）保额上限为 "
-                    + plan.highRiskAmountCap() + " 元");
+        HighRiskOccupationLimit highRisk =
+                new HighRiskOccupationLimit(plan.highRiskOccupation(), plan.highRiskAmountCap());
+        if (highRisk.exceeds(occupationClass, amount)) {
+            throw bad(highRisk.violationMessage());
         }
 
         boolean socialInsurance = input.socialInsurance() == null || input.socialInsurance();
