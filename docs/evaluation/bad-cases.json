@@ -1,0 +1,98 @@
+[
+  {
+    "id": "M01",
+    "question": "对比晴湾住院医疗险和峰岚重大疾病保险的等待期，哪个更长？",
+    "category": "multi_hop",
+    "symptom": "BM25 与 Dense-Only 都只召回峰岚等待期条款，漏掉晴湾等待期，生成回答声称资料不足；BM25/Dense 的 Answer Relevancy 均为 0.0、Context Recall 仅 0.33、Hit@1 为 0。",
+    "cause": "跨产品对比题需要同时召回两个产品条款；单查询 BM25/Dense 未做子问题拆解，词法/语义召回都偏向峰岚条款。",
+    "improvement": "Hybrid+Rerank 启用 StrategySelector 的 DECOMPOSE 策略，按产品实体拆成两条子问题分别三路检索并聚合重排，同时覆盖两个产品章节。",
+    "retest": {
+      "backend": "hybrid",
+      "case_id": "M01",
+      "strategy": "DECOMPOSE",
+      "command": "STACK=full MILVUS_URI=http://127.0.0.1:19530 BGE_PATH=<bge-m3> RERANK_PATH=<bge-reranker-large> OPENAI_BASE_URL=<budget-proxy>/v1 OPENAI_API_KEY=<token> LLM_MODEL=deepseek-flash python agent/evaluate.py --backend hybrid --ragas --strictness 1 --concurrency 1 --max-contexts 3 --case-ids M01 --report .runtime/eval/retest-hybrid.json",
+      "result": {
+        "hit1": 1,
+        "hit3": 1,
+        "faithfulness": 0.643,
+        "answer_relevancy": 0.982,
+        "context_precision": 0.0,
+        "context_recall": 1.0
+      },
+      "verified": true,
+      "note": "相对 BM25/Dense：Hit@1 由 0 提升到 1，Answer Relevancy 由 0.0 提升到 0.98，Context Recall 由 0.33 提升到 1.0。"
+    }
+  },
+  {
+    "id": "M08",
+    "question": "峰岚重大疾病保险尊享版和青林定期寿险尊享版的基础年费率分别是多少？",
+    "category": "multi_hop",
+    "symptom": "BM25 完全未召回两份费率章节（Hit@3=0、Answer Relevancy 0.0）；Dense 只召回峰岚；Hybrid 初版也只召回峰岚费率与理赔指南，漏掉青林，Context Recall 为 0.5。",
+    "cause": "模型分解把双产品比较合并成偏峰岚的子问题，未覆盖青林实体；全局重排 top-3 被峰岚与通用指南占据。",
+    "improvement": "在 StrategySelector 的 DECOMPOSE 中增加产品覆盖保障：模型子问题漏掉任一比较产品时补入规则拆分的该产品子问题；Hybrid.search 增加 ensure_coverage，保证每个子问题重排 top-1 进入最终证据。",
+    "retest": {
+      "backend": "hybrid",
+      "case_id": "M08",
+      "strategy": "DECOMPOSE",
+      "command": "STACK=full MILVUS_URI=http://127.0.0.1:19530 BGE_PATH=<bge-m3> RERANK_PATH=<bge-reranker-large> OPENAI_BASE_URL=<budget-proxy>/v1 OPENAI_API_KEY=<token> LLM_MODEL=deepseek-flash python agent/evaluate.py --backend hybrid --ragas --strictness 1 --concurrency 1 --max-contexts 3 --case-ids M08 --report .runtime/eval/retest-hybrid.json",
+      "result": {
+        "hit1": 1,
+        "hit3": 1,
+        "faithfulness": 0.5,
+        "answer_relevancy": 1.0,
+        "context_precision": 0.0,
+        "context_recall": 1.0
+      },
+      "verified": true,
+      "note": "复测后 grove-terms.md#方案与费率 进入证据，Context Recall 由 0.5 提升到 1.0，回答同时给出峰岚 0.0024 与青林 0.0010。"
+    }
+  },
+  {
+    "id": "M11",
+    "question": "潮汐五年储蓄险与松年养老年金保险的保障期间和缴费期间组合分别是什么？",
+    "category": "multi_hop",
+    "symptom": "Hybrid 初版 DECOMPOSE 只召回潮汐条款与通用领取指南，未召回松年条款（Hit@3=0、Context Recall 0.5），回答称松年资料缺失。",
+    "cause": "子问题拆解与全局重排均偏向潮汐；松年产品条款未进入最终三条证据。",
+    "improvement": "同样通过 DECOMPOSE 产品覆盖保障与 ensure_coverage 改进；复测后 pine-terms.md#试算因子 进入证据，回答补齐松年 10/10、20/10、20/20 组合。",
+    "retest": {
+      "backend": "hybrid",
+      "case_id": "M11",
+      "strategy": "DECOMPOSE",
+      "command": "STACK=full MILVUS_URI=http://127.0.0.1:19530 BGE_PATH=<bge-m3> RERANK_PATH=<bge-reranker-large> OPENAI_BASE_URL=<budget-proxy>/v1 OPENAI_API_KEY=<token> LLM_MODEL=deepseek-flash python agent/evaluate.py --backend hybrid --ragas --strictness 1 --concurrency 1 --max-contexts 3 --case-ids M11 --report .runtime/eval/retest-hybrid.json",
+      "result": {
+        "hit1": 0,
+        "hit3": 0,
+        "faithfulness": 0.714,
+        "answer_relevancy": 0.97,
+        "context_precision": 0.0,
+        "context_recall": 1.0
+      },
+      "verified": false,
+      "note": "Context Recall 由 0.5 提升到 1.0 且回答已补齐松年期间组合，但期望来源仍标注 pine-terms.md#产品概述，该章节未进入 top-3，Hit@3 仍为 0，仍需后续优化来源章节或期望标注。"
+    }
+  },
+  {
+    "id": "S16",
+    "question": "潮汐五年储蓄险尊享版的投保金额范围是多少？",
+    "category": "single_hop",
+    "symptom": "BM25 虽命中来源，但回答包含证据外扩写，Faithfulness 仅 0.29；Dense 将方案与费率排在第 3，Context Precision 0.33；Hybrid 将目标章节排第 1，Faithfulness 0.78。",
+    "cause": "词法检索把多个潮汐章节与理赔指南混入证据，生成模型在无关上下文干扰下产生不可验证陈述；Dense 对短数值问句排序不稳定。",
+    "improvement": "使用 Hybrid+Rerank 三路融合与交叉编码器重排把 tide-terms.md#方案与费率 置顶，减少无关上下文进入生成。",
+    "retest": {
+      "backend": "hybrid",
+      "case_id": "S16",
+      "strategy": "DIRECT",
+      "command": "STACK=full MILVUS_URI=http://127.0.0.1:19530 BGE_PATH=<bge-m3> RERANK_PATH=<bge-reranker-large> OPENAI_BASE_URL=<budget-proxy>/v1 OPENAI_API_KEY=<token> LLM_MODEL=deepseek-flash python agent/evaluate.py --backend hybrid --ragas --strictness 1 --concurrency 1 --max-contexts 3 --case-ids S16 --report .runtime/eval/retest-hybrid.json",
+      "result": {
+        "hit1": 1,
+        "hit3": 1,
+        "faithfulness": 0.75,
+        "answer_relevancy": 0.75,
+        "context_precision": 1.0,
+        "context_recall": 1.0
+      },
+      "verified": true,
+      "note": "相对 BM25：Faithfulness 由 0.29 提升到 0.75，Context Precision 由 1.0 保持并减少无关上下文。"
+    }
+  }
+]

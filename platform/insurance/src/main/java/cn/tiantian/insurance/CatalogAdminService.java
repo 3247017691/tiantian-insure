@@ -1,0 +1,358 @@
+package cn.tiantian.insurance;
+
+import cn.tiantian.common.domain.FactorUpdateRequest;
+import cn.tiantian.common.domain.PlanConfigDto;
+import cn.tiantian.common.domain.ProductDetailDto.CoverageDto;
+import cn.tiantian.common.domain.ProductDetailDto.PeriodOptionDto;
+import cn.tiantian.common.domain.ProductDetailDto.PlanDetailDto;
+import cn.tiantian.common.domain.ProductDto;
+import cn.tiantian.common.domain.ProductKind;
+import cn.tiantian.common.error.ApiException;
+import cn.tiantian.common.error.ErrorCode;
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/** 运营配置写操作；事务提交后由缓存层的联动淘汰保证下一次读取立即生效。 */
+@Service
+class CatalogAdminService {
+    private static final BigDecimal ONE = BigDecimal.ONE;
+
+    private final CatalogRepository repo;
+    private final CatalogService catalog;
+    private final CatalogCache cache;
+    private final TransactionTemplate tx;
+
+    CatalogAdminService(
+            CatalogRepository repo,
+            CatalogService catalog,
+            CatalogCache cache,
+            PlatformTransactionManager txManager) {
+        this.repo = repo;
+        this.catalog = catalog;
+        this.cache = cache;
+        this.tx = new TransactionTemplate(txManager);
+    }
+
+    private record ResolvedPlan(PlanRecord plan, List<CoverageRecord> coverages, List<PeriodRecord> periods) {}
+
+    PlanDetailDto createPlan(PlanConfigDto command) {
+        if (command == null) throw bad("方案配置不能为空");
+        String id = command.id();
+        validatePlanId(id);
+        if (repo.findPlan(id).isPresent()) throw bad("保障方案已存在: " + id);
+        ResolvedPlan resolved = validateAndResolve(id, command, null);
+        return mutatePlan(id, resolved.plan().productId(), () -> {
+            repo.insertPlan(resolved.plan());
+            insertCoverages(resolved.coverages());
+            insertPeriods(id, resolved.periods());
+        });
+    }
+
+    PlanDetailDto upsertPlan(String pathId, PlanConfigDto command) {
+        validatePlanId(pathId);
+        if (command == null) throw bad("方案配置不能为空");
+        if (command.id() != null && !command.id().equals(pathId)) {
+            throw bad("方案标识与路径不一致");
+        }
+        PlanRecord existing = repo.findPlan(pathId).orElse(null);
+        PlanConfigDto effective = withId(command, pathId);
+        ResolvedPlan resolved = validateAndResolve(pathId, effective, existing);
+        boolean replaceCoverages = command.coverages() != null;
+        boolean replacePeriods = command.periodOptions() != null;
+        return mutatePlan(pathId, resolved.plan().productId(), () -> {
+            if (existing == null) {
+                repo.insertPlan(resolved.plan());
+            } else {
+                repo.updatePlan(resolved.plan());
+                if (replaceCoverages) repo.deleteCoverages(pathId);
+                if (replacePeriods) repo.deletePeriods(pathId);
+            }
+            if (existing == null || replaceCoverages) insertCoverages(resolved.coverages());
+            if (existing == null || replacePeriods) insertPeriods(pathId, resolved.periods());
+        });
+    }
+
+    PlanDetailDto updateRate(String planId, BigDecimal rate) {
+        PlanRecord plan = requirePlan(planId);
+        validateRate(rate);
+        return mutatePlan(plan.id(), plan.productId(),
+                () -> repo.updatePlanRate(plan.id(), scaleRate(rate)));
+    }
+
+    PlanDetailDto upsertFactor(String planId, FactorUpdateRequest request) {
+        if (request == null) throw bad("试算因子配置不能为空");
+        PlanRecord plan = requirePlan(planId);
+        String dimension = request.dimension();
+        String value = request.value() == null ? null : request.value().trim();
+        FactorDimensions.requireValid(dimension, value);
+        BigDecimal multiplier = request.multiplier();
+        if (multiplier == null || multiplier.signum() <= 0 || multiplier.scale() > 6
+                || multiplier.compareTo(new BigDecimal("100")) > 0) {
+            throw bad("试算因子乘数必须大于 0，最多 6 位小数");
+        }
+        FactorRecord factor = new FactorRecord(
+                dimension, value, multiplier.setScale(6, java.math.RoundingMode.HALF_UP));
+        return mutatePlan(plan.id(), plan.productId(), () -> repo.upsertFactor(plan.id(), factor));
+    }
+
+    PlanDetailDto setEnabled(String planId, Boolean enabled) {
+        PlanRecord plan = requirePlan(planId);
+        if (enabled == null) throw bad("启用状态不能为空");
+        return mutatePlan(plan.id(), plan.productId(),
+                () -> repo.updatePlanEnabled(plan.id(), enabled));
+    }
+
+    void updateLegacyProduct(ProductDto command) {
+        if (command == null) throw bad("产品配置不能为空");
+        String id = command.id();
+        if (id == null || !id.matches("[a-z][a-z0-9-]{1,39}")) {
+            throw bad("产品标识不合法: " + id);
+        }
+        if (command.name() == null || command.name().isBlank() || command.name().length() > 64) {
+            throw bad("产品名称不能为空且不超过 64 个字符");
+        }
+        ProductKind kind = ProductKind.parse(command.kind())
+                .orElseThrow(() -> bad("险种分类不支持: " + command.kind()));
+        if (command.enabled() == null) throw bad("启用状态不能为空");
+        validateRate(command.rate());
+        BigDecimal rate = scaleRate(command.rate());
+        ProductRecord existing = repo.findProduct(id).orElse(null);
+        mutateAndEvict(id, () -> {
+            if (existing == null) {
+                ProductRecord product = new ProductRecord(id, command.name().trim(), kind.name(), id,
+                        command.enabled(), repo.nextProductSortOrder());
+                repo.insertProduct(product);
+                insertDefaultPlan(id, kind, rate);
+            } else {
+                ProductRecord product = new ProductRecord(id, command.name().trim(), kind.name(),
+                        existing.underwritingPack(), command.enabled(), existing.sortOrder());
+                repo.updateProduct(product);
+                List<PlanRecord> plans = repo.listPlans(id, false);
+                if (plans.isEmpty()) {
+                    insertDefaultPlan(id, kind, rate);
+                } else {
+                    repo.updatePlanRate(plans.get(0).id(), rate);
+                }
+            }
+        });
+    }
+
+    /** 在同一数据库事务中执行方案写操作，提交后淘汰缓存并返回最新方案详情。 */
+    private PlanDetailDto mutatePlan(String planId, String productId, Runnable mutation) {
+        mutateAndEvict(productId, mutation);
+        return catalog.planDetail(repo.findPlan(planId).orElseThrow());
+    }
+
+    private void mutateAndEvict(String productId, Runnable mutation) {
+        tx.executeWithoutResult(status -> mutation.run());
+        evictAfterCommit(productId);
+    }
+
+    /** 数据库事务提交后才显式淘汰对应产品聚合缓存与列表缓存，避免脏缓存遮蔽新配置。 */
+    private void evictAfterCommit(String productId) {
+        cache.evictProduct(productId);
+        cache.evictList();
+    }
+
+    private ResolvedPlan validateAndResolve(String id, PlanConfigDto cmd, PlanRecord existing) {
+        String productId = inherit(cmd.productId(), existing, PlanRecord::productId);
+        if (productId == null || productId.isBlank()) throw bad("所属产品不能为空");
+        if (existing != null && !productId.equals(existing.productId())) {
+            throw bad("不能修改方案所属产品");
+        }
+        if (repo.findProduct(productId).isEmpty()) throw bad("所属产品不存在: " + productId);
+
+        String rawName = inherit(cmd.name(), existing, PlanRecord::name);
+        String name = rawName == null ? null : rawName.trim();
+        if (name == null || name.isBlank() || name.length() > 64) {
+            throw bad("方案名称不能为空且不超过 64 个字符");
+        }
+
+        BigDecimal rate = inherit(cmd.rate(), existing, PlanRecord::rate);
+        validateRate(rate);
+        rate = scaleRate(rate);
+
+        Integer waitDays = inherit(cmd.waitDays(), existing, PlanRecord::waitDays);
+        if (waitDays == null || waitDays < 0) throw bad("等待期不能为负数");
+        BigDecimal deductible = inherit(cmd.deductible(), existing, PlanRecord::deductible);
+        if (deductible == null || deductible.signum() < 0 || deductible.scale() > 2) {
+            throw bad("免赔额不能为负数且最多 2 位小数");
+        }
+
+        Integer amountMin = inherit(cmd.amountMin(), existing, PlanRecord::amountMin);
+        Integer amountMax = inherit(cmd.amountMax(), existing, PlanRecord::amountMax);
+        Integer amountStep = inherit(cmd.amountStep(), existing, PlanRecord::amountStep);
+        if (amountMin == null || amountMin <= 0) throw bad("投保金额下限必须大于 0");
+        if (amountMax == null || amountMax < amountMin) throw bad("投保金额上限不能小于下限");
+        if (amountStep == null || amountStep <= 0) throw bad("投保金额步长必须大于 0");
+        if (amountMin % amountStep != 0) throw bad("投保金额下限需为步长的整数倍");
+
+        Integer ageMin = inherit(cmd.ageMin(), existing, PlanRecord::ageMin);
+        Integer ageMax = inherit(cmd.ageMax(), existing, PlanRecord::ageMax);
+        if (ageMin == null || ageMin < 0) throw bad("投保年龄下限不能为负数");
+        if (ageMax == null || ageMax < ageMin || ageMax > 120) throw bad("投保年龄上限不合法");
+
+        Integer occupationMax = inherit(cmd.occupationMax(), existing, PlanRecord::occupationMax);
+        if (occupationMax == null || occupationMax < 1 || occupationMax > 4) {
+            throw bad("职业等级上限需为 1 至 4");
+        }
+
+        Integer highRiskOccupation = inherit(cmd.highRiskOccupation(), existing, PlanRecord::highRiskOccupation);
+        Integer highRiskAmountCap = inherit(cmd.highRiskAmountCap(), existing, PlanRecord::highRiskAmountCap);
+        HighRiskOccupationLimit highRisk = HighRiskOccupationLimit.validate(
+                highRiskOccupation, highRiskAmountCap, occupationMax, amountMax);
+
+        Boolean enabled = inherit(cmd.enabled(), existing, PlanRecord::enabled);
+        if (enabled == null) enabled = Boolean.TRUE;
+        List<PeriodRecord> periods = resolvePeriods(id, cmd, existing);
+        List<CoverageRecord> coverages = resolveCoverages(id, cmd, existing);
+        int sortOrder = existing != null ? existing.sortOrder() : repo.nextPlanSortOrder(productId);
+
+        PlanRecord plan = new PlanRecord(id, productId, name, enabled, rate, waitDays,
+                deductible.setScale(2, java.math.RoundingMode.HALF_UP),
+                amountMin, amountMax, amountStep, ageMin, ageMax, occupationMax,
+                highRisk.occupation(), highRisk.amountCap(), sortOrder);
+        return new ResolvedPlan(plan, coverages, periods);
+    }
+
+    private List<PeriodRecord> resolvePeriods(String planId, PlanConfigDto cmd, PlanRecord existing) {
+        List<PeriodOptionDto> options = cmd.periodOptions();
+        if (options == null) {
+            if (existing == null) throw bad("保障期间与缴费期间组合不能为空");
+            return repo.listPeriods(planId);
+        }
+        if (options.isEmpty()) throw bad("保障期间与缴费期间组合不能为空");
+        List<PeriodRecord> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        int order = 1;
+        for (PeriodOptionDto option : options) {
+            if (option == null || option.coveragePeriod() <= 0 || option.paymentPeriod() <= 0) {
+                throw bad("保障期间与缴费期间必须为正整数年");
+            }
+            if (option.coveragePeriod() > 60 || option.paymentPeriod() > 60) {
+                throw bad("保障期间与缴费期间不能超过 60 年");
+            }
+            if (option.paymentPeriod() > option.coveragePeriod()) {
+                throw bad("缴费期间不能超过保障期间");
+            }
+            String key = option.coveragePeriod() + ":" + option.paymentPeriod();
+            if (!seen.add(key)) throw bad("保障期间与缴费期间组合重复");
+            result.add(new PeriodRecord(option.coveragePeriod(), option.paymentPeriod(), order++));
+        }
+        return result;
+    }
+
+    private List<CoverageRecord> resolveCoverages(String planId, PlanConfigDto cmd, PlanRecord existing) {
+        List<CoverageDto> inputs = cmd.coverages();
+        if (inputs == null) {
+            if (existing == null) throw bad("保障责任不能为空");
+            return repo.listCoverages(planId);
+        }
+        if (inputs.isEmpty()) throw bad("保障责任不能为空");
+        List<CoverageRecord> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        int order = 1;
+        for (CoverageDto input : inputs) {
+            if (input == null) throw bad("保障责任不能为空");
+            String coverageId = input.id();
+            if (coverageId == null || !coverageId.matches("[a-z][a-z0-9-]{1,63}")) {
+                throw bad("保障责任标识不合法: " + coverageId);
+            }
+            if (!seen.add(coverageId)) throw bad("保障责任标识重复: " + coverageId);
+            if (input.name() == null || input.name().isBlank() || input.name().length() > 64) {
+                throw bad("保障责任名称不能为空且不超过 64 个字符");
+            }
+            if (input.description() == null || input.description().isBlank()
+                    || input.description().length() > 255) {
+                throw bad("保障责任描述不能为空且不超过 255 个字符");
+            }
+            BigDecimal ratio = input.benefitRatio();
+            if (ratio == null || ratio.signum() <= 0 || ratio.compareTo(ONE) > 0 || ratio.scale() > 4) {
+                throw bad("保障责任给付比例需大于 0 且不超过 1，最多 4 位小数");
+            }
+            result.add(new CoverageRecord(coverageId, planId, input.name().trim(),
+                    input.description().trim(), ratio, order++));
+        }
+        return result;
+    }
+
+    private void insertDefaultPlan(String productId, ProductKind kind, BigDecimal rate) {
+        boolean savings = ProductKind.CATEGORY_SAVINGS.equals(kind.category());
+        int coveragePeriod = savings ? 5 : 1;
+        int paymentPeriod = savings ? 5 : 1;
+        String planId = productId + "-default";
+        PlanRecord plan = new PlanRecord(planId, productId, "默认方案", true, rate, 0,
+                new BigDecimal("0.00"), 1000, savings ? 100000 : 1000000, 1000,
+                18, 60, 4, null, null, repo.nextPlanSortOrder(productId));
+        repo.insertPlan(plan);
+        repo.insertCoverage(new CoverageRecord(productId + "-default-benefit", planId,
+                "基础保障", "默认保障责任", new BigDecimal("1.0000"), 1));
+        repo.insertPeriod(planId, new PeriodRecord(coveragePeriod, paymentPeriod, 1));
+        List<FactorRecord> factors = new ArrayList<>(List.of(
+                new FactorRecord(FactorDimensions.AGE_BAND.name(), "18-60", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.GENDER.name(), "MALE", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.GENDER.name(), "FEMALE", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.OCCUPATION_CLASS.name(), "1", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.OCCUPATION_CLASS.name(), "2", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.OCCUPATION_CLASS.name(), "3", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.OCCUPATION_CLASS.name(), "4", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.SOCIAL_INSURANCE.name(), "YES", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.SOCIAL_INSURANCE.name(), "NO", new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.COVERAGE_PERIOD.name(), String.valueOf(coveragePeriod), new BigDecimal("1.000000")),
+                new FactorRecord(FactorDimensions.PAYMENT_PERIOD.name(), String.valueOf(paymentPeriod), new BigDecimal("1.000000"))));
+        for (FactorRecord factor : factors) repo.insertFactor(planId, factor);
+    }
+
+    private void insertCoverages(List<CoverageRecord> coverages) {
+        for (CoverageRecord coverage : coverages) repo.insertCoverage(coverage);
+    }
+
+    private void insertPeriods(String planId, List<PeriodRecord> periods) {
+        for (PeriodRecord period : periods) repo.insertPeriod(planId, period);
+    }
+
+    private PlanRecord requirePlan(String planId) {
+        if (planId == null || planId.isBlank()) throw bad("方案标识不能为空");
+        return repo.findPlan(planId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "保障方案不存在: " + planId));
+    }
+
+    private static void validatePlanId(String id) {
+        if (id == null || !id.matches("[a-z][a-z0-9-]{1,63}")) {
+            throw bad("方案标识不合法: " + id);
+        }
+    }
+
+    private static void validateRate(BigDecimal rate) {
+        if (rate == null) throw bad("费率不能为空");
+        if (rate.signum() <= 0 || rate.scale() > 6 || rate.compareTo(ONE) > 0) {
+            throw bad("费率必须大于 0 且不超过 1，最多 6 位小数");
+        }
+    }
+
+    private static BigDecimal scaleRate(BigDecimal rate) {
+        return rate.setScale(6, java.math.RoundingMode.HALF_UP);
+    }
+
+    private static <T> T inherit(T supplied, PlanRecord existing, java.util.function.Function<PlanRecord, T> field) {
+        if (supplied != null) return supplied;
+        return existing == null ? null : field.apply(existing);
+    }
+
+    private static PlanConfigDto withId(PlanConfigDto cmd, String id) {
+        return new PlanConfigDto(id, cmd.productId(), cmd.name(), cmd.enabled(), cmd.rate(),
+                cmd.waitDays(), cmd.deductible(), cmd.amountMin(), cmd.amountMax(), cmd.amountStep(),
+                cmd.ageMin(), cmd.ageMax(), cmd.occupationMax(), cmd.highRiskOccupation(),
+                cmd.highRiskAmountCap(), cmd.periodOptions(), cmd.coverages());
+    }
+
+    private static ApiException bad(String message) {
+        return new ApiException(ErrorCode.BAD_REQUEST, message);
+    }
+}

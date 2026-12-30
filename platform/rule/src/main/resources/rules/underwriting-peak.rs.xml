@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rule-set>
+  <import-variable-library path="classpath:rules/underwriting.vl.xml"/>
+  <rule name="禁忌疾病-恶性肿瘤" salience="120" enabled="true" loop="false" activation-group="underwriting">
+    <if>
+      <atom op="Contain">
+        <left type="variable" var="diseasesText" var-label="疾病列表" var-category="Applicant" datatype="String"/>
+        <value type="Input" content="|恶性肿瘤|" datatype="String"/>
+      </atom>
+    </if>
+    <then>
+      <var-assign var="decision" var-label="核保结论" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="DECLINED" datatype="String"/>
+      </var-assign>
+      <var-assign var="reason" var-label="规则说明" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="命中禁忌疾病：恶性肿瘤" datatype="String"/>
+      </var-assign>
+    </then>
+  </rule>
+  <rule name="禁忌疾病-严重心肌梗死" salience="120" enabled="true" loop="false" activation-group="underwriting">
+    <if>
+      <atom op="Contain">
+        <left type="variable" var="diseasesText" var-label="疾病列表" var-category="Applicant" datatype="String"/>
+        <value type="Input" content="|严重心肌梗死|" datatype="String"/>
+      </atom>
+    </if>
+    <then>
+      <var-assign var="decision" var-label="核保结论" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="DECLINED" datatype="String"/>
+      </var-assign>
+      <var-assign var="reason" var-label="规则说明" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="命中禁忌疾病：严重心肌梗死" datatype="String"/>
+      </var-assign>
+    </then>
+  </rule>
+  <rule name="禁忌疾病-脑卒中" salience="120" enabled="true" loop="false" activation-group="underwriting">
+    <if>
+      <atom op="Contain">
+        <left type="variable" var="diseasesText" var-label="疾病列表" var-category="Applicant" datatype="String"/>
+        <value type="Input" content="|脑卒中|" datatype="String"/>
+      </atom>
+    </if>
+    <then>
+      <var-assign var="decision" var-label="核保结论" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="DECLINED" datatype="String"/>
+      </var-assign>
+      <var-assign var="reason" var-label="规则说明" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="命中禁忌疾病：脑卒中" datatype="String"/>
+      </var-assign>
+    </then>
+  </rule>
+  <rule name="禁忌疾病-终末期肾病" salience="120" enabled="true" loop="false" activation-group="underwriting">
+    <if>
+      <atom op="Contain">
+        <left type="variable" var="diseasesText" var-label="疾病列表" var-category="Applicant" datatype="String"/>
+        <value type="Input" content="|终末期肾病|" datatype="String"/>
+      </atom>
+    </if>
+    <then>
+      <var-assign var="decision" var-label="核保结论" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="DECLINED" datatype="String"/>
+      </var-assign>
+      <var-assign var="reason" var-label="规则说明" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="命中禁忌疾病：终末期肾病" datatype="String"/>
+      </var-assign>
+    </then>
+  </rule>
+  <rule name="禁忌疾病-重型再生障碍性贫血" salience="120" enabled="true" loop="false" activation-group="underwriting">
+    <if>
+      <atom op="Contain">
+        <left type="variable" var="diseasesText" var-label="疾病列表" var-category="Applicant" datatype="String"/>
+        <value type="Input" content="|重型再生障碍性贫血|" datatype="String"/>
+      </atom>
+    </if>
+    <then>
+      <var-assign var="decision" var-label="核保结论" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="DECLINED" datatype="String"/>
+      </var-assign>
+      <var-assign var="reason" var-label="规则说明" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="命中禁忌疾病：重型再生障碍性贫血" datatype="String"/>
+      </var-assign>
+    </then>
+  </rule>
+  <rule name="禁忌疾病-渐冻症" salience="120" enabled="true" loop="false" activation-group="underwriting">
+    <if>
+      <atom op="Contain">
+        <left type="variable" var="diseasesText" var-label="疾病列表" var-category="Applicant" datatype="String"/>
+        <value type="Input" content="|渐冻症|" datatype="String"/>
+      </atom>
+    </if>
+    <then>
+      <var-assign var="decision" var-label="核保结论" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="DECLINED" datatype="String"/>
+      </var-assign>
+      <var-assign var="reason" var-label="规则说明" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="命中禁忌疾病：渐冻症" datatype="String"/>
+      </var-assign>
+    </then>
+  </rule>
+  <rule name="年龄超出承保范围" salience="110" enabled="true" loop="false" activation-group="underwriting">
+    <if>
+      <or>
+      <atom op="LessThen">
+        <left type="variable" var="age" var-label="年龄" var-category="Applicant" datatype="Integer"/>
+        <value type="Input" content="18" datatype="Integer"/>
+      </atom>
+      <atom op="GreaterThen">
+        <left type="variable" var="age" var-label="年龄" var-category="Applicant" datatype="Integer"/>
+        <value type="Input" content="55" datatype="Integer"/>
+      </atom>
+      </or>
+    </if>
+    <then>
+      <var-assign var="decision" var-label="核保结论" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="DECLINED" datatype="String"/>
+      </var-assign>
+      <var-assign var="reason" var-label="规则说明" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="年龄超出18-55周岁承保范围" datatype="String"/>
+      </var-assign>
+    </then>
+  </rule>
+  <rule name="职业等级超出承保范围" salience="100" enabled="true" loop="false" activation-group="underwriting">
+    <if>
+      <atom op="GreaterThen">
+        <left type="variable" var="occupationClass" var-label="职业等级" var-category="Applicant" datatype="Integer"/>
+        <value type="Input" content="3" datatype="Integer"/>
+      </atom>
+    </if>
+    <then>
+      <var-assign var="decision" var-label="核保结论" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="DECLINED" datatype="String"/>
+      </var-assign>
+      <var-assign var="reason" var-label="规则说明" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="职业等级超过本产品上限3级" datatype="String"/>
+      </var-assign>
+    </then>
+  </rule>
+  <rule name="既往住院史需人工复核" salience="90" enabled="true" loop="false" activation-group="underwriting">
+    <if>
+      <atom op="Equals">
+        <left type="variable" var="admitted" var-label="既往住院史" var-category="Applicant" datatype="Boolean"/>
+        <value type="Input" content="true" datatype="Boolean"/>
+      </atom>
+    </if>
+    <then>
+      <var-assign var="decision" var-label="核保结论" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="MANUAL_REVIEW" datatype="String"/>
+      </var-assign>
+      <var-assign var="reason" var-label="规则说明" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="存在既往住院史，需人工复核" datatype="String"/>
+      </var-assign>
+    </then>
+  </rule>
+  <rule name="高龄需人工复核" salience="80" enabled="true" loop="false" activation-group="underwriting">
+    <if>
+      <atom op="GreaterThenEquals">
+        <left type="variable" var="age" var-label="年龄" var-category="Applicant" datatype="Integer"/>
+        <value type="Input" content="46" datatype="Integer"/>
+      </atom>
+    </if>
+    <then>
+      <var-assign var="decision" var-label="核保结论" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="MANUAL_REVIEW" datatype="String"/>
+      </var-assign>
+      <var-assign var="reason" var-label="规则说明" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="年龄达到46周岁及以上，需人工复核" datatype="String"/>
+      </var-assign>
+    </then>
+  </rule>
+  <rule name="标准承保" salience="10" enabled="true" loop="false" activation-group="underwriting">
+    <if>
+      <atom op="Null">
+        <left type="variable" var="decision" var-label="核保结论" var-category="Applicant" datatype="String"/>
+      </atom>
+    </if>
+    <then>
+      <var-assign var="decision" var-label="核保结论" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="APPROVED" datatype="String"/>
+      </var-assign>
+      <var-assign var="reason" var-label="规则说明" var-category="Applicant" datatype="String" type="variable">
+        <value type="Input" content="符合标准承保条件" datatype="String"/>
+      </var-assign>
+    </then>
+  </rule>
+</rule-set>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<variable-library>
+  <category name="Applicant" type="Clazz" clazz="java.util.HashMap">
+    <var name="productId" label="产品标识" type="String" act="In"/>
+    <var name="age" label="年龄" type="Integer" act="In"/>
+    <var name="occupationClass" label="职业等级" type="Integer" act="In"/>
+    <var name="admitted" label="既往住院史" type="Boolean" act="In"/>
+    <var name="diseasesText" label="疾病列表" type="String" act="In"/>
+    <var name="decision" label="核保结论" type="String" act="Out"/>
+    <var name="reason" label="规则说明" type="String" act="Out"/>
+  </category>
+</variable-library>

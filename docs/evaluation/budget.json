@@ -1,0 +1,9 @@
+{
+  "cap_micro": 9500000,
+  "cap_rmb": 9.5,
+  "used_micro": 5661762,
+  "used_rmb": 5.66,
+  "delta_micro": 5518472,
+  "delta_rmb": 5.52,
+  "note": "本地预算代理累计账本口径（micro=百万分之一元）；含 BM25/Dense/Hybrid 三组 50 题评测与 4 题改进复测，严格低于规格书 ≤10 元上限。"
+}

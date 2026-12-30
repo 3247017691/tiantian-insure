@@ -15,11 +15,15 @@ corpus = Corpus()
 
 
 class Knowledge(AgentExecutor):
+    def __init__(self, corpus_service=None, corpus=None):
+        self._corpus = corpus_service if corpus_service is not None else corpus
+
     async def execute(self, context, event_queue):
         text = context.get_user_input()
         if not 0 < len(text) <= 650:
             raise ValueError("问题长度超出范围")
-        result = await asyncio.to_thread(corpus.answer, text)
+        service = self._corpus if self._corpus is not None else corpus
+        result = await asyncio.to_thread(service.answer, text)
         await event_queue.enqueue_event(
             new_agent_text_message(json.dumps(result, ensure_ascii=False))
         )
