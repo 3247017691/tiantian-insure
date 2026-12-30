@@ -767,18 +767,22 @@ export class OfflineEngine {
       }
       next.occupationMax = value
     }
-    if (command.highRiskOccupation !== undefined || command.highRiskAmountCap !== undefined) {
-      const limit = validateHighRiskConfig(
-        command.highRiskOccupation,
-        command.highRiskAmountCap,
-        next.occupationMax,
-        next.amountMax
-      )
-      if (limit) {
-        next.highRiskOccupation = limit.highRiskOccupation
-        next.highRiskAmountCap = limit.highRiskAmountCap
-      }
-    }
+    const highRiskOccupation =
+      command.highRiskOccupation !== undefined
+        ? command.highRiskOccupation
+        : next.highRiskOccupation
+    const highRiskAmountCap =
+      command.highRiskAmountCap !== undefined
+        ? command.highRiskAmountCap
+        : next.highRiskAmountCap
+    const limit = validateHighRiskConfig(
+      highRiskOccupation,
+      highRiskAmountCap,
+      next.occupationMax,
+      next.amountMax
+    )
+    next.highRiskOccupation = limit ? limit.highRiskOccupation : null
+    next.highRiskAmountCap = limit ? limit.highRiskAmountCap : null
     if (command.enabled != null) next.enabled = Boolean(command.enabled)
     if (command.periodOptions != null) {
       if (!Array.isArray(command.periodOptions) || !command.periodOptions.length) {

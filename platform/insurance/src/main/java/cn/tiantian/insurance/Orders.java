@@ -151,8 +151,8 @@ class Orders {
             }
             if (state == OrderState.QUEUED) {
                 if (syncAccept) {
-                    accept(id);
-                    return new OrderView(id, quote.name(), OrderState.PENDING,
+                    OrderState resolved = accept(id) ? OrderState.PENDING : get(id, visitor).state();
+                    return new OrderView(id, quote.name(), resolved,
                             quote.premium(), expires, null, snapshot);
                 }
                 dispatchOrder(id);
@@ -180,12 +180,13 @@ class Orders {
         }
     }
 
-    void accept(String id) {
+    boolean accept(String id) {
         int changed = db.update("""
             UPDATE application_order SET state=?
             WHERE id=? AND state=? AND expires>?
             """, OrderState.PENDING.name(), id, OrderState.QUEUED.name(), System.currentTimeMillis());
         if (changed == 1) scheduleClose(id);
+        return changed == 1;
     }
 
     OrderView approve(String id) {

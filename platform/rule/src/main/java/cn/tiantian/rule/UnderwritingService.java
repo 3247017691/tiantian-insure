@@ -17,9 +17,9 @@ class UnderwritingService {
     record EvaluateCommand(
             String visitorId,
             String productId,
-            int age,
-            int occupationClass,
-            boolean admitted,
+            Integer age,
+            Integer occupationClass,
+            Boolean admitted,
             List<String> diseases) {}
 
     private final UnderwritingScopes scopes;
@@ -60,11 +60,14 @@ class UnderwritingService {
     UnderwritingRecord evaluate(EvaluateCommand command) {
         String visitorId = requireVisitorId(command.visitorId());
         String productId = requireProductId(command.productId());
-        if (command.age() < 0 || command.age() > 120) {
-            throw new ApiException(ErrorCode.BAD_REQUEST, "年龄必须在 0-120 之间");
+        if (command.age() == null || command.age() < 0 || command.age() > 120) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "年龄不能为空且必须在 0-120 之间");
         }
-        if (command.occupationClass() < 1 || command.occupationClass() > 4) {
-            throw new ApiException(ErrorCode.BAD_REQUEST, "职业等级必须在 1-4 之间");
+        if (command.occupationClass() == null || command.occupationClass() < 1 || command.occupationClass() > 4) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "职业等级不能为空且必须在 1-4 之间");
+        }
+        if (command.admitted() == null) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "既往住院史不能为空");
         }
         List<String> diseases = cleanDiseases(command.diseases());
 

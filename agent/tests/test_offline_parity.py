@@ -456,6 +456,47 @@ class OfflineEngineParityTest(unittest.TestCase):
                         Decimal(example["firstAccumulated"]),
                     )
 
+    def test_start_script_imports_urllib_request(self):
+        source = (ROOT / "scripts" / "start.py").read_text(encoding="utf8")
+        self.assertIn("import urllib.request", source)
+        self.assertIn("urllib.request.build_opener", source)
+
+    def test_offline_high_risk_inheritance_validation(self):
+        script = f"""
+globalThis.localStorage = {{ getItem: () => null, setItem: () => {{}}, removeItem: () => {{}} }};
+import {{ OfflineEngine, OFFLINE_ADMIN_TOKEN }} from {json.dumps((ROOT / 'site' / 'js' / 'engine' / 'offline.js').as_uri())};
+const engine = new OfflineEngine('00000000-0000-4000-8000-000000000001');
+if (engine.timer) clearInterval(engine.timer);
+const before = engine.state.catalog.flatMap((p) => p.plans).find((p) => p.highRiskOccupation != null);
+const checks = [];
+function expectBad(name, fn) {{
+  try {{
+    fn();
+    checks.push({{ name, ok: false, reason: 'expected error' }});
+  }} catch (err) {{
+    checks.push({{ name, ok: err.status === 400, status: err.status, message: err.message }});
+  }}
+}}
+expectBad('lower_occupation_max', () => engine.adminUpdatePlan(before.id, {{ occupationMax: before.highRiskOccupation - 1 }}, OFFLINE_ADMIN_TOKEN));
+expectBad('lower_amount_max', () => engine.adminUpdatePlan(before.id, {{ amountMax: before.highRiskAmountCap - before.amountStep }}, OFFLINE_ADMIN_TOKEN));
+expectBad('clear_only_occupation', () => engine.adminUpdatePlan(before.id, {{ highRiskOccupation: null }}, OFFLINE_ADMIN_TOKEN));
+expectBad('clear_only_amount_cap', () => engine.adminUpdatePlan(before.id, {{ highRiskAmountCap: null }}, OFFLINE_ADMIN_TOKEN));
+console.log(JSON.stringify(checks));
+process.exit(0);
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf8",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        checks = json.loads(proc.stdout)
+        self.assertTrue(checks)
+        for item in checks:
+            self.assertTrue(item["ok"], item)
+
 
 if __name__ == "__main__":
     unittest.main()

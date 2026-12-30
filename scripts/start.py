@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import psutil
+import urllib.request
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -732,6 +732,7 @@ class StackManager:
         self.process = None
         self.log_file = None
         self.env_overrides = {}
+        self.active_env = None
 
     def _http_ready(self):
         try:
@@ -758,11 +759,28 @@ class StackManager:
             return ""
 
     def ensure(self, env_overrides=None):
-        if env_overrides is not None:
-            self.env_overrides = dict(env_overrides)
+        desired_env = (
+            dict(env_overrides)
+            if env_overrides is not None
+            else dict(self.env_overrides)
+        )
+        self.env_overrides = dict(desired_env)
         if self.no_start:
             return
-        if self._http_ready():
+        if self.process is not None:
+            if (
+                self.process.poll() is None
+                and self.active_env == desired_env
+                and self._http_ready()
+            ):
+                return
+            self.stop()
+        elif self._http_ready():
+            if desired_env.get("APP_SYNC_ACCEPT") == "true":
+                raise RuntimeError(
+                    "端口 8180 已有运行中的服务，无法启动 APP_SYNC_ACCEPT=true 独立同步基线栈；"
+                    "请先停止占用进程或使用 --no-start"
+                )
             return
         RUNTIME.mkdir(parents=True, exist_ok=True)
         command = [sys.executable, str(ROOT / "scripts" / "start.py")]
@@ -772,7 +790,7 @@ class StackManager:
             command.append("--middleware")
         if self.skip_build:
             command.append("--skip-build")
-        env = dict(os.environ, PYTHONUTF8="1", **self.env_overrides)
+        env = dict(os.environ, PYTHONUTF8="1", **desired_env)
         # 子进程输出写入临时文件句柄，不落盘到可预测路径。
         self.log_file = tempfile.TemporaryFile(mode="w+b")
         self.process = subprocess.Popen(
@@ -791,6 +809,7 @@ class StackManager:
                     f"启动测试栈失败（退出码 {self.process.returncode if self.process else '?'}）:\n{tail}"
                 )
             if "已就绪" in self._log_text() and self._http_ready():
+                self.active_env = dict(desired_env)
                 return
             time.sleep(1)
         self.stop()
@@ -829,6 +848,7 @@ class StackManager:
                 except Exception:
                     pass
             self.process = None
+            self.active_env = None
         if self.log_file is not None:
             try:
                 self.log_file.close()

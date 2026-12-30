@@ -728,15 +728,22 @@ DECISION_TONES = {
     "DECLINED": "danger",
 }
 
+DECISION_GUIDANCE = {
+    "APPROVED": "可一键带入投保参数继续提交投保单。",
+    "MANUAL_REVIEW": "提交投保单后将进入待人工核保，运营审核通过后方可支付。",
+    "DECLINED": "不可继续提交投保单。",
+}
+
 
 def decision_meta(decision):
-    """Return canonical label, UI tone and submit eligibility for a decision code."""
+    """Return canonical label, UI tone, guidance and submit eligibility for a decision code."""
     code = str(decision or "").upper()
     return {
         "decision": code,
         "label": DECISION_LABELS.get(code, code),
         "tone": DECISION_TONES.get(code, "neutral"),
         "canApply": code in {"APPROVED", "MANUAL_REVIEW"},
+        "guidance": DECISION_GUIDANCE.get(code, DECISION_GUIDANCE["DECLINED"]),
     }
 
 _PLAN_SUMMARY_KEYS = (

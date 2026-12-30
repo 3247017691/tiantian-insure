@@ -576,7 +576,6 @@ class A2AServiceTest(unittest.TestCase):
 
     def run_knowledge(self, question):
         import asyncio
-        import json
 
         try:
             from knowledge_service import Knowledge

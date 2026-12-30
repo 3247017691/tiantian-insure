@@ -241,7 +241,6 @@ def verify_services(visitor):
 
 
 def check():
-    base = "http://127.0.0.1:8180"
     user = {"X-Visitor": str(uuid4())}
     order = {"product": "harbor", "age": 28, "amount": 300000}
     key = {"Idempotency-Key": str(uuid4())}

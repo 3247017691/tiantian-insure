@@ -729,12 +729,40 @@ export const DECISION_TONES = {
   DECLINED: 'danger',
 }
 
+export const DECISION_BADGE_TONES = {
+  APPROVED: 'success',
+  MANUAL_REVIEW: 'review',
+  DECLINED: 'danger',
+}
+
+export const DECISION_CARD_CLASSES = {
+  APPROVED: '',
+  MANUAL_REVIEW: ' review',
+  DECLINED: ' declined',
+}
+
+export const DECISION_BANNER_CLASSES = {
+  APPROVED: '',
+  MANUAL_REVIEW: ' warn',
+  DECLINED: ' danger',
+}
+
+export const DECISION_GUIDANCE = {
+  APPROVED: '可一键带入投保参数继续提交投保单。',
+  MANUAL_REVIEW: '提交投保单后将进入待人工核保，运营审核通过后方可支付。',
+  DECLINED: '不可继续提交投保单。',
+}
+
 export function decisionMeta(decision) {
   const code = String(decision || '').toUpperCase()
   return {
     decision: code,
     label: DECISION_LABELS[code] || code,
     tone: DECISION_TONES[code] || 'neutral',
+    badgeTone: DECISION_BADGE_TONES[code] || 'neutral',
+    cardClass: DECISION_CARD_CLASSES[code] || '',
+    bannerClass: DECISION_BANNER_CLASSES[code] || '',
     canApply: code === 'APPROVED' || code === 'MANUAL_REVIEW',
+    guidance: DECISION_GUIDANCE[code] || DECISION_GUIDANCE.DECLINED,
   }
 }

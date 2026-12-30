@@ -551,13 +551,10 @@ async def uw_evaluate(s: State):
     decision = card["decision"]
     meta = decision_meta(decision)
     label = card["decisionLabel"] or meta["label"]
-    parts = [f"核保结论：{label}（{decision}）。{card['summary']}。"]
-    if meta["tone"] == "success":
-        parts.append("可一键带入投保参数继续提交投保单。")
-    elif meta["canApply"]:
-        parts.append("提交投保单后将进入待人工核保，运营审核通过后方可支付。")
-    else:
-        parts.append("不可继续提交投保单。")
+    parts = [
+        f"核保结论：{label}（{decision}）。{card['summary']}。",
+        meta["guidance"],
+    ]
     notice = s.get("uw_notice") or ""
     answer = (notice + " " if notice else "") + "".join(parts)
     return {

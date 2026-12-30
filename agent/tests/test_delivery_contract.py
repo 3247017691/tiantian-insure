@@ -3,7 +3,6 @@
 import importlib.util
 import re
 import subprocess
-import sys
 import unittest
 from pathlib import Path
 

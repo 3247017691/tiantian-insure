@@ -1433,14 +1433,14 @@ def render_markdown(report):
         )
     )
     lines.append(
-        f"- 题目分类："
+        "- 题目分类："
         + "、".join(
             f"{key}={value}"
             for key, value in (dataset.get("categories") or {}).items()
         )
     )
     lines.append(
-        f"- 难度分布："
+        "- 难度分布："
         + "、".join(
             f"{key}={value}"
             for key, value in (dataset.get("difficulty") or {}).items()

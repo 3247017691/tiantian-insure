@@ -26,9 +26,9 @@ public class UnderwritingTools {
     public UnderwritingRecord underwriteEvaluate(
             @ToolParam(description = "访客标识（UUID）") String visitorId,
             @ToolParam(description = "产品标识，如 harbor、peak、grove、breeze、tide、pine") String productId,
-            @ToolParam(description = "核保年龄（周岁，0-120）") int age,
-            @ToolParam(description = "职业等级（1-4）") int occupationClass,
-            @ToolParam(description = "既往住院史，true 表示住过院") boolean admitted,
+            @ToolParam(description = "核保年龄（周岁，0-120）") Integer age,
+            @ToolParam(description = "职业等级（1-4）") Integer occupationClass,
+            @ToolParam(description = "既往住院史，true 表示住过院") Boolean admitted,
             @ToolParam(description = "已确认的禁忌疾病名称列表，可为空数组", required = false)
                     List<String> diseases) {
         return underwriting.evaluate(new UnderwritingService.EvaluateCommand(

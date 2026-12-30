@@ -383,14 +383,8 @@ export class OfflineAdvisor {
     const meta = decisionMeta(card.decision)
     const parts = [
       `核保结论：${card.decisionLabel || meta.label}（${card.decision}）。${card.summary}。`,
+      meta.guidance,
     ]
-    if (meta.tone === 'success') {
-      parts.push('可一键带入投保参数继续提交投保单。')
-    } else if (meta.canApply) {
-      parts.push('提交投保单后将进入待人工核保，运营审核通过后方可支付。')
-    } else {
-      parts.push('不可继续提交投保单。')
-    }
     const notice = current.notice ? `${current.notice} ` : ''
     current.state = 'result'
     current.card = card
