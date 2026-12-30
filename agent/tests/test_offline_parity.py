@@ -201,7 +201,6 @@ def dump_offline_engine():
     completed = subprocess.run(
         [
             "node",
-            "--experimental-default-type=module",
             "--input-type=module",
             "-e",
             NODE_SCRIPT,
