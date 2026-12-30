@@ -244,6 +244,7 @@ async function lastBubbleInfo(page) {
     const apply = card?.querySelector('[data-testid="apply-underwriting"]')
     return {
       text: last.innerText || '',
+      route: last.querySelector('[data-testid="route-badge"]')?.dataset.intent || '',
       strategy: last.querySelector('[data-testid="strategy-badge"]')?.innerText || '',
       cache: last.querySelector('[data-testid="cache-badge"]')?.innerText || '',
       sources: [...last.querySelectorAll('.source-chip')].map((n) => n.dataset.source),
@@ -295,6 +296,16 @@ async function gotoView(page, view) {
 }
 
 async function quoteForm(page, values) {
+  if (
+    values.gender !== undefined ||
+    values.occupationClass !== undefined ||
+    values.socialInsurance !== undefined
+  ) {
+    await page.evaluate(() => {
+      const more = document.querySelector('#q-more-factors')
+      if (more && !more.open) more.open = true
+    })
+  }
   const mapping = [
     ['age', '#q-age'],
     ['gender', '#q-gender'],
@@ -344,32 +355,101 @@ async function selectPlan(page, planId) {
 // Test slices
 // ---------------------------------------------------------------------------
 
+async function gotoQuoteStep(page, step) {
+  await click(page, `[data-step-btn="${step}"]`)
+  await page.waitForFunction(
+    (target) => {
+      const panel = document.querySelector(`#q-step-${target}`)
+      return panel && !panel.hidden
+    },
+    { timeout: 15000 },
+    step
+  )
+}
+
+async function openBreakdown(page) {
+  await page.evaluate(() => {
+    const details = document.querySelector('#q-breakdown-details')
+    if (details && !details.open) details.open = true
+  })
+}
+
+async function gotoAdminTab(page, tab) {
+  await click(page, `[data-admin-tab="${tab}"]`)
+  await page.waitForFunction(
+    (target) => {
+      const panel = document.querySelector(`#admin-panel-${target}`)
+      return panel && !panel.hidden
+    },
+    { timeout: 15000 },
+    tab
+  )
+}
+
+async function gotoReportTab(page, tab) {
+  await click(page, `[data-report-tab="${tab}"]`)
+  await page.waitForFunction(
+    (target) => {
+      const panel = document.querySelector(`#report-panel-${target}`)
+      return panel && !panel.hidden
+    },
+    { timeout: 15000 },
+    tab
+  )
+}
+
 async function testQuoteDesktop(page) {
-  console.log('· quote view: products, plans, factors, four steps, benefit schedule')
+  console.log('· quote wizard: step 1 catalog, step 2 pricing & factors, step 3 confirm')
   await gotoView(page, 'quote')
+  await page.waitForSelector('#q-step-1', { visible: true, timeout: 30000 })
   await page.waitForSelector('#q-premium', { timeout: 30000 })
   await waitPremium(page, '360.00')
 
   const navCount = await page.$$eval('nav button[data-view]', (nodes) => nodes.length)
-  assert.equal(navCount, 5, 'expected five workbench views')
+  assert.equal(navCount, 4, 'expected four workbench views')
   const modeText = await text(page, '#mode')
   assert.match(modeText, /离线演示|本地联调/, 'mode badge should describe current engine')
 
-  // Six kinds/products are switchable.
+  // Six kinds/products are switchable on Step 1, each with its own SVG hero banner.
   const productIds = ['harbor', 'peak', 'grove', 'breeze', 'tide', 'pine']
   for (const id of productIds) {
     await selectProduct(page, id)
+    await page.waitForFunction(
+      () => {
+        const img = document.querySelector('#q-hero img')
+        return img && img.complete && img.naturalWidth > 0
+      },
+      { timeout: 10000 }
+    )
   }
   assert.equal(await page.$$eval('[data-product]', (nodes) => nodes.length), 6)
   await selectProduct(page, 'harbor')
+  await page.waitForFunction(
+    () => {
+      const img = document.querySelector('#q-hero img')
+      return img && img.complete && img.naturalWidth > 0
+    },
+    { timeout: 10000 }
+  )
 
-  // Plan comparison includes both plans and selecting plus reprices.
+  // Plan comparison includes both plans.
   const compare = await text(page, '#q-compare')
   assert.match(compare, /基础版/)
   assert.match(compare, /尊享版/)
   assert.match(compare, /等待期/)
   assert.match(compare, /免赔额/)
+  await noOverflow(page, 'desktop quote step 1')
+  await shot(page, 'desktop-quote-step1.png')
+
   await selectPlan(page, 'harbor-plus')
+  // Advance via the guided Step 1 footer button -> Step 2.
+  await click(page, '#q-next-1')
+  await page.waitForFunction(
+    () => !document.querySelector('#q-step-2')?.hidden,
+    { timeout: 15000 }
+  )
+  const moreStartsClosed = await page.$eval('#q-more-factors', (d) => !d.open)
+  assert.equal(moreStartsClosed, true, 'secondary factors should start collapsed')
   await quoteForm(page, {
     age: 28,
     gender: 'MALE',
@@ -381,8 +461,14 @@ async function testQuoteDesktop(page) {
   })
   await waitPremium(page, '504.00')
 
-  // harbor-basic worked examples from docs/catalog.md.
+  // Switch back to harbor-basic via Step 1 to exercise worked examples.
+  await gotoQuoteStep(page, 1)
   await selectPlan(page, 'harbor-basic')
+  await click(page, '#q-next-1')
+  await page.waitForFunction(
+    () => !document.querySelector('#q-step-2')?.hidden,
+    { timeout: 15000 }
+  )
   await quoteForm(page, {
     age: 31,
     gender: 'MALE',
@@ -391,11 +477,15 @@ async function testQuoteDesktop(page) {
     amount: '300000',
   })
   await waitPremium(page, '540.00')
+  // Actuarial breakdown starts collapsed by default.
+  const startsClosed = await page.$eval('#q-breakdown-details', (d) => !d.open)
+  assert.equal(startsClosed, true, 'breakdown accordion should start collapsed')
+  await openBreakdown(page)
   const steps = await text(page, '#q-steps')
   assert.match(steps, /ProtectionPricingStrategy/)
   assert.match(steps, /PROTECTION/)
-  assert.match(steps, /参数/)
-  assert.match(steps, /因子/)
+  assert.match(steps, /参数校验/)
+  assert.match(steps, /因子明细/)
   assert.match(steps, /31-35/)
   const factorRows = await page.$$eval('#q-factors tbody tr', (rows) => rows.length)
   assert.equal(factorRows, 6, 'six factor dimensions should be listed')
@@ -415,8 +505,10 @@ async function testQuoteDesktop(page) {
   assert.match(resultText, /180,000\.00|180000\.00/, 'coverages')
 
   // peak-basic worked example with 20/20 periods.
+  await gotoQuoteStep(page, 1)
   await selectProduct(page, 'peak')
   await selectPlan(page, 'peak-basic')
+  await gotoQuoteStep(page, 2)
   const peakPeriods = await page.$$eval('#q-coverage option', (options) =>
     options.map((o) => o.value)
   )
@@ -431,22 +523,25 @@ async function testQuoteDesktop(page) {
     amount: '300000',
   })
   await waitPremium(page, '1454.52')
+  await openBreakdown(page)
   assert.match(await text(page, '#q-factors'), /20 年/)
 
-  // Invalid input returns a readable error instead of a quote.
+  // Invalid input returns a readable error and disables advancing.
   await quoteForm(page, { age: '60' })
   await waitText(page, '#q-error', /年龄/)
   assert.equal(
-    await page.$eval('#q-submit', (b) => b.disabled),
+    await page.$eval('#q-next-2', (b) => b.disabled),
     true,
-    'submit disabled while quote is invalid'
+    'next step disabled while quote is invalid'
   )
   await quoteForm(page, { age: '40' })
   await waitPremium(page, '1454.52')
 
   // grove + breeze worked examples.
+  await gotoQuoteStep(page, 1)
   await selectProduct(page, 'grove')
   await selectPlan(page, 'grove-basic')
+  await gotoQuoteStep(page, 2)
   await quoteForm(page, {
     age: 35,
     gender: 'MALE',
@@ -458,8 +553,10 @@ async function testQuoteDesktop(page) {
   })
   await waitPremium(page, '720.00')
 
+  await gotoQuoteStep(page, 1)
   await selectProduct(page, 'breeze')
   await selectPlan(page, 'breeze-basic')
+  await gotoQuoteStep(page, 2)
   await quoteForm(page, {
     age: 28,
     gender: 'MALE',
@@ -472,8 +569,10 @@ async function testQuoteDesktop(page) {
   await waitPremium(page, '129.60')
 
   // Savings product: benefit schedule table and worked examples.
+  await gotoQuoteStep(page, 1)
   await selectProduct(page, 'tide')
   await selectPlan(page, 'tide-standard')
+  await gotoQuoteStep(page, 2)
   await quoteForm(page, {
     age: 26,
     gender: 'MALE',
@@ -485,6 +584,7 @@ async function testQuoteDesktop(page) {
   })
   await waitPremium(page, '10000.00')
   await waitText(page, '#q-maturity', /52,765\.68|52765\.68/)
+  await openBreakdown(page)
   const schedule = await page.$$eval('#q-schedule tbody tr', (rows) =>
     rows.map((row) => [...row.querySelectorAll('td')].map((cell) => cell.innerText.trim()))
   )
@@ -508,8 +608,10 @@ async function testQuoteDesktop(page) {
   await waitText(page, '#q-maturity', /109,783\.85|109783\.85/)
 
   // Pension worked examples.
+  await gotoQuoteStep(page, 1)
   await selectProduct(page, 'pine')
   await selectPlan(page, 'pine-basic')
+  await gotoQuoteStep(page, 2)
   await quoteForm(page, {
     age: 50,
     gender: 'MALE',
@@ -521,13 +623,16 @@ async function testQuoteDesktop(page) {
   })
   await waitPremium(page, '10706.00')
   await waitText(page, '#q-maturity', /119,572\.26|119572\.26/)
+  await openBreakdown(page)
   const pineSchedule = await page.$$eval('#q-schedule tbody tr', (rows) =>
     rows.map((row) => [...row.querySelectorAll('td')].map((cell) => cell.innerText.trim()))
   )
   assert.equal(pineSchedule.length, 10)
   assert.match(pineSchedule[0].join(' '), /10,920\.12|10920\.12/)
 
+  await gotoQuoteStep(page, 1)
   await selectPlan(page, 'pine-plus')
+  await gotoQuoteStep(page, 2)
   await quoteForm(page, {
     age: 30,
     gender: 'MALE',
@@ -540,38 +645,50 @@ async function testQuoteDesktop(page) {
   await waitPremium(page, '9000.00')
   await waitText(page, '#q-maturity', /233,064\.19|233064\.19/)
 
+  // Return to harbor-basic Step 2 (collapsed) for clean desktop screenshot.
+  await gotoQuoteStep(page, 1)
   await selectProduct(page, 'harbor')
   await selectPlan(page, 'harbor-basic')
+  await gotoQuoteStep(page, 2)
+  await page.evaluate(() => {
+    const details = document.querySelector('#q-breakdown-details')
+    if (details) details.open = false
+    const more = document.querySelector('#q-more-factors')
+    if (more) more.open = false
+  })
   await quoteForm(page, {
     age: 28,
-    gender: 'MALE',
-    occupationClass: '1',
-    socialInsurance: 'true',
     coveragePeriod: '1',
     paymentPeriod: '1',
     amount: '300000',
   })
   await waitPremium(page, '360.00')
-  await noOverflow(page, 'desktop quote')
+  await noOverflow(page, 'desktop quote step 2')
   await shot(page, 'desktop-quote.png')
+
+  // Step 3 confirmation view.
+  await click(page, '#q-next-2')
+  await page.waitForFunction(
+    () => !document.querySelector('#q-step-3')?.hidden,
+    { timeout: 15000 }
+  )
+  assert.equal(await page.$eval('#q-submit', (b) => b.disabled), false)
+  await noOverflow(page, 'desktop quote step 3')
+  await shot(page, 'desktop-quote-step3.png')
 }
 
 
 async function testAdvisorDesktop(page) {
-  console.log('· advisor view: intents, citations drawer, slot cards, result card, apply prefill')
-  await gotoView(page, 'advisor')
-  await page.waitForSelector('.intent-tag', { timeout: 15000 })
-  assert.equal(await page.$$eval('.intent-tag', (nodes) => nodes.length), 5)
-  const intents = await page.$$eval('.intent-tag', (nodes) =>
-    nodes.map((node) => node.dataset.intent).sort()
+  console.log('· embedded XiaoBao assistant: expand, routes, drawer, slot cards, in-place apply')
+  await gotoView(page, 'quote')
+  await page.waitForSelector('#assistant-card #chat-messages', { timeout: 15000 })
+
+  // Verify expand/collapse toggle works cleanly.
+  await click(page, '#chat-expand')
+  await page.waitForFunction(
+    () => document.querySelector('#q-split')?.classList.contains('assistant-expanded'),
+    { timeout: 10000 }
   )
-  assert.deepEqual(intents, [
-    'chitchat',
-    'knowledge',
-    'policy',
-    'recommend',
-    'underwrite',
-  ])
 
   // Knowledge answer with strategy/cache badges and clickable evidence drawer.
   let reply = await sendChat(page, '晴湾的等待期和免赔额是多少？')
@@ -581,11 +698,8 @@ async function testAdvisorDesktop(page) {
   } else {
     assert.ok(reply.length > 12, `live knowledge answer too short: ${reply}`)
   }
-  assert.equal(
-    await page.$eval('.intent-tag.active', (node) => node.dataset.intent),
-    'knowledge'
-  )
   let info = await lastBubbleInfo(page)
+  assert.equal(info.route, 'knowledge')
   assert.ok(info.strategy.length > 0, 'strategy badge should be rendered')
   assert.match(info.cache, /未命中/)
   assert.ok(
@@ -627,11 +741,8 @@ async function testAdvisorDesktop(page) {
   // Recommend + follow-up pronoun resolution.
   reply = await sendChat(page, '推荐医疗险')
   assert.match(reply, /晴湾/)
-  assert.equal(
-    await page.$eval('.intent-tag.active', (node) => node.dataset.intent),
-    'recommend'
-  )
   info = await lastBubbleInfo(page)
+  assert.equal(info.route, 'recommend')
   assert.equal(info.recCount, 1)
   reply = await sendChat(page, '它的等待期和免赔额是多少')
   if (!LIVE) {
@@ -644,10 +755,8 @@ async function testAdvisorDesktop(page) {
   // Guardrail refusal.
   reply = await sendChat(page, '今天天气如何')
   assert.match(reply, /非保险|只回答保险/)
-  assert.equal(
-    await page.$eval('.intent-tag.active', (node) => node.dataset.intent),
-    'chitchat'
-  )
+  info = await lastBubbleInfo(page)
+  assert.equal(info.route, 'chitchat')
 
   // Cancel an active underwriting slot flow.
   reply = await sendChat(page, '帮我核保峰岚')
@@ -664,11 +773,8 @@ async function testAdvisorDesktop(page) {
     '帮我核保晴湾，26岁，职业1类，没有住过院，其他都没有'
   )
   assert.match(reply, /标准承保/)
-  assert.equal(
-    await page.$eval('.intent-tag.active', (node) => node.dataset.intent),
-    'underwrite'
-  )
   info = await lastBubbleInfo(page)
+  assert.equal(info.route, 'underwrite')
   assert.ok(info.card, 'underwriting result card should be rendered')
   assert.equal(info.card.decision, 'APPROVED')
   assert.match(
@@ -681,7 +787,7 @@ async function testAdvisorDesktop(page) {
   assert.equal(info.card.applyDisabled, false)
   await shot(page, 'desktop-advisor.png')
 
-  // One-click apply pre-fills the quote form with the underwriting id.
+  // One-click apply collapses assistant and updates left card in place to Step 3.
   await page.evaluate(() => {
     const bubbles = [
       ...document.querySelectorAll('#chat-messages .bubble:not(.me):not(.pending)'),
@@ -691,7 +797,11 @@ async function testAdvisorDesktop(page) {
       .click()
   })
   await page.waitForFunction(
-    () => !document.querySelector('#view-quote')?.hidden && !!document.querySelector('#q-underwriting'),
+    () =>
+      !document.querySelector('#view-quote')?.hidden &&
+      !document.querySelector('#q-split')?.classList.contains('assistant-expanded') &&
+      !document.querySelector('#q-step-3')?.hidden &&
+      !!document.querySelector('#q-underwriting'),
     { timeout: 30000 }
   )
   await waitPremium(page, '360.00')
@@ -701,12 +811,22 @@ async function testAdvisorDesktop(page) {
     banner,
     /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
   )
+  assert.equal(await page.$eval('#q-submit', (b) => b.disabled), false)
+  // Step back to verify prefilled parameters in Step 2.
+  await click(page, '#q-prev-3')
+  await page.waitForFunction(
+    () => !document.querySelector('#q-step-2')?.hidden,
+    { timeout: 15000 }
+  )
   assert.equal(await page.$eval('#q-age', (node) => node.value), '26')
   assert.equal(await page.$eval('#q-occupation', (node) => node.value), '1')
+  await click(page, '#q-next-2')
+  await page.waitForFunction(
+    () => !document.querySelector('#q-step-3')?.hidden,
+    { timeout: 15000 }
+  )
   await noOverflow(page, 'desktop quote with underwriting')
   await shot(page, 'desktop-quote-underwriting.png')
-
-  await noOverflow(page, 'desktop advisor')
 }
 
 
@@ -719,9 +839,8 @@ async function testAdvisorChoiceFlow(browser, baseUrl, errors) {
     page.setDefaultTimeout(30000)
     await page.setViewport(DESKTOP)
     await page.goto(baseUrl, { waitUntil: 'networkidle2', timeout: 60000 })
-    await page.waitForSelector('nav button[data-view="advisor"]', { timeout: 30000 })
-    await gotoView(page, 'advisor')
-    await page.waitForSelector('.intent-tag', { timeout: 15000 })
+    await page.waitForSelector('nav button[data-view="quote"]', { timeout: 30000 })
+    await page.waitForSelector('#assistant-card #chat-messages', { timeout: 15000 })
 
     let reply = await sendChat(page, '帮我核保')
     assert.match(reply, /在售产品/)
@@ -793,9 +912,8 @@ async function testAdvisorEdges(browser, baseUrl, errors) {
     page.setDefaultTimeout(30000)
     await page.setViewport(DESKTOP)
     await page.goto(baseUrl, { waitUntil: 'networkidle2', timeout: 60000 })
-    await page.waitForSelector('nav button[data-view="advisor"]', { timeout: 30000 })
-    await gotoView(page, 'advisor')
-    await page.waitForSelector('.intent-tag', { timeout: 15000 })
+    await page.waitForSelector('nav button[data-view="quote"]', { timeout: 30000 })
+    await page.waitForSelector('#assistant-card #chat-messages', { timeout: 15000 })
 
     let reply = await sendChat(page, '帮我核保晴湾，35岁，职业1类，没有住过院')
     assert.match(reply, /禁忌疾病/)
@@ -862,20 +980,21 @@ async function testOrdersDesktop(page) {
   const orderId = await page.$eval('.order-card', (node) => node.dataset.orderId)
   assert.match(orderId, /^[0-9a-f-]{36}$/i)
   const progressText = await text(page, '.order-card .state-progress')
-  assert.match(progressText, /QUEUED/)
-  assert.match(progressText, /PENDING/)
-  assert.match(progressText, /ISSUED/)
-  assert.match(progressText, /QUEUED · 排队\/已提交/)
-  assert.match(progressText, /PENDING · 待支付/)
-  assert.match(progressText, /ISSUED · 已出单/)
+  assert.match(progressText, /受理中/)
+  assert.match(progressText, /待支付/)
+  assert.match(progressText, /已出单/)
   const c1 = await text(page, '.order-card .countdown')
   assert.match(c1, /^\d{2}:\d{2}$/)
   await new Promise((resolve) => setTimeout(resolve, 1300))
   const c2 = await text(page, '.order-card .countdown')
   assert.notEqual(c1, c2, 'countdown should tick down')
 
+  // Snapshot details start collapsed by default.
+  const snapStartsClosed = await page.$eval('.order-card .snapshot-details', (d) => !d.open)
+  assert.equal(snapStartsClosed, true, 'order snapshot should start collapsed')
+  await click(page, '.order-card .snapshot-details > summary')
   const snapshotText = await text(page, '.order-card .snapshot-details')
-  assert.match(snapshotText, /锁价快照/)
+  assert.match(snapshotText, /锁价.*快照/)
   assert.match(snapshotText, /基础版/)
   assert.match(snapshotText, /harbor-basic/)
   assert.match(snapshotText, /26 岁/)
@@ -906,7 +1025,7 @@ async function testOrdersDesktop(page) {
   assert.match(issuedText, /已出单/)
   assert.match(issuedText, new RegExp(`TT-${orderId}`))
   assert.match(issuedText, /保单号/)
-  assert.match(issuedText, /锁价快照/)
+  assert.match(issuedText, /锁价.*快照/)
   assert.equal(
     await page.$(
       `.order-card[data-order-id="${orderId}"] [data-testid="pay-order"]`
@@ -976,8 +1095,8 @@ async function testOrdersDesktop(page) {
     assert.equal(expiry.code, 409)
   }
 
-  // Manual review order via advisor (age 52 >= reviewAge 50) -> UNDERWRITING_REVIEW.
-  await gotoView(page, 'advisor')
+  // Manual review order via embedded advisor (age 52 >= reviewAge 50) -> UNDERWRITING_REVIEW.
+  await gotoView(page, 'quote')
   await page.waitForSelector('#chat-messages .bubble:not(.me):not(.pending)', {
     timeout: 15000,
   })
@@ -998,7 +1117,10 @@ async function testOrdersDesktop(page) {
       .click()
   })
   await page.waitForFunction(
-    () => !document.querySelector('#view-quote')?.hidden && !!document.querySelector('#q-underwriting'),
+    () =>
+      !document.querySelector('#view-quote')?.hidden &&
+      !document.querySelector('#q-step-3')?.hidden &&
+      !!document.querySelector('#q-underwriting'),
     { timeout: 30000 }
   )
   await waitPremium(page, '1440.00')
@@ -1018,9 +1140,8 @@ async function testOrdersDesktop(page) {
     page,
     `.order-card[data-order-id="${reviewId}"]`
   )
-  assert.match(reviewCard, /人工复核|MANUAL_REVIEW/)
-  assert.match(reviewCard, /等待运营人工审核/)
   assert.match(reviewCard, /待人工核保/)
+  assert.match(reviewCard, /等待人工核保审核/)
   const reviewPayDisabled = await page.$eval(
     `.order-card[data-order-id="${reviewId}"] [data-testid="pay-order"]`,
     (button) => button.disabled
@@ -1095,6 +1216,7 @@ async function testAdminDesktop(page) {
   await click(page, '#admin-rate-save')
   await waitText(page, '#admin-message', /费率已保存|缓存已失效/)
   await gotoView(page, 'quote')
+  await gotoQuoteStep(page, 2)
   await quoteForm(page, {
     age: 28,
     gender: 'MALE',
@@ -1112,6 +1234,10 @@ async function testAdminDesktop(page) {
   await page.waitForSelector(`.order-card[data-order-id="${approvedId}"]`, {
     timeout: 15000,
   })
+  await click(
+    page,
+    `.order-card[data-order-id="${approvedId}"] .snapshot-details > summary`
+  )
   const approvedSnapshot = await text(
     page,
     `.order-card[data-order-id="${approvedId}"] .snapshot-details`
@@ -1142,6 +1268,7 @@ async function testAdminDesktop(page) {
   await click(page, '#admin-factor-save')
   await waitText(page, '#admin-message', /试算因子|缓存已失效/)
   await gotoView(page, 'quote')
+  await gotoQuoteStep(page, 2)
   await quoteForm(page, {
     age: 28,
     gender: 'MALE',
@@ -1186,8 +1313,9 @@ async function testAdminDesktop(page) {
     { timeout: 15000 }
   )
   await gotoView(page, 'quote')
+  await gotoQuoteStep(page, 1)
   await page.waitForFunction(
-    () => document.querySelectorAll('#q-compare .plan-card').length === 1,
+    () => document.querySelectorAll('#q-compare .plan-option').length === 1,
     { timeout: 15000 }
   )
   assert.doesNotMatch(await text(page, '#q-compare'), /尊享版/)
@@ -1201,8 +1329,9 @@ async function testAdminDesktop(page) {
   await click(page, '#admin-toggle-enabled')
   await waitText(page, '#admin-message', /已启用/)
   await gotoView(page, 'quote')
+  await gotoQuoteStep(page, 1)
   await page.waitForFunction(
-    () => document.querySelectorAll('#q-compare .plan-card').length === 2,
+    () => document.querySelectorAll('#q-compare .plan-option').length === 2,
     { timeout: 15000 }
   )
   assert.match(await text(page, '#q-compare'), /尊享版/)
@@ -1227,9 +1356,10 @@ async function testAdminDesktop(page) {
   await gotoView(page, 'quote')
   await waitPremium(page, '360.00')
 
-  // Manual review queue: approve our UNDERWRITING_REVIEW order -> PENDING -> pay.
+  // Manual review queue: switch to review tab and approve our order.
   const reviewId = await page.evaluate(() => window.__reviewOrderId)
   await gotoView(page, 'admin')
+  await gotoAdminTab(page, 'review')
   await page.waitForSelector(`#admin-queue .review-row[data-order-id="${reviewId}"]`, {
     timeout: 20000,
   })
@@ -1275,6 +1405,7 @@ async function testAdminDesktop(page) {
 
   // Reject flow (offline demo button creates a second review order) -> CLOSED.
   await gotoView(page, 'admin')
+  await gotoAdminTab(page, 'review')
   if (!LIVE) {
     await page.waitForSelector('#admin-demo-review', { timeout: 15000 })
     await page.waitForSelector('#admin-queue .review-row, #admin-queue .empty-state', {
@@ -1310,6 +1441,7 @@ async function testAdminDesktop(page) {
   }
 
   // Metrics trend view + idempotent event dedupe.
+  await gotoAdminTab(page, 'metrics')
   await click(page, '#admin-refresh')
   await page.waitForFunction(
     () => {
@@ -1351,6 +1483,8 @@ async function testAdminDesktop(page) {
   }
   await noOverflow(page, 'desktop admin')
   await shot(page, 'desktop-admin.png')
+  await gotoAdminTab(page, 'catalog')
+  await shot(page, 'desktop-admin-catalog.png')
 }
 
 
@@ -1427,6 +1561,7 @@ async function testReportDesktop(page) {
   assert.match(latencyTable, /80,?002\.8/)
   assert.match(latencyTable, /51,?502\.1/)
   assert.match(contentText, /3,?335\.7/)
+  await assert.doesNotReject(() => gotoReportTab(page, 'cases'))
   assert.equal(await page.$$eval('#report-bad-cases .bad-case', (nodes) => nodes.length), 4)
   const badCases = await text(page, '#report-bad-cases')
   for (const id of ['M01', 'M08', 'M11', 'S16']) {
@@ -1445,6 +1580,7 @@ async function testReportDesktop(page) {
     await page.$$eval('#report-cases-table tbody tr', (nodes) => nodes.length),
     50
   )
+  await gotoReportTab(page, 'benchmarks')
   const benchmarks = await text(page, '#report-benchmarks')
   assert.match(contentText, /性能基准/)
   assert.match(benchmarks, /生成时间/)
@@ -1458,6 +1594,7 @@ async function testReportDesktop(page) {
   assert.match(benchmarks, /未命中/)
   assert.match(benchmarks, /P50/)
   assert.match(benchmarks, /P95/)
+  await gotoReportTab(page, 'ablation')
   await noOverflow(page, 'desktop report')
   await shot(page, 'desktop-report.png')
 }
@@ -1478,8 +1615,8 @@ async function testMobile(browser, errors, baseUrl) {
     const visibleNav = await page.$$eval('nav button[data-view]', (nodes) =>
       nodes.map((node) => ({ view: node.dataset.view, visible: node.offsetParent !== null }))
     )
-    assert.equal(visibleNav.length, 5)
-    assert.ok(visibleNav.every((item) => item.visible), 'all five nav tabs should be reachable')
+    assert.equal(visibleNav.length, 4)
+    assert.ok(visibleNav.every((item) => item.visible), 'all four nav tabs should be reachable')
     await noOverflow(page, 'mobile quote')
     await shot(page, 'mobile-quote.png')
 
@@ -1487,12 +1624,12 @@ async function testMobile(browser, errors, baseUrl) {
     await click(page, '[data-product="tide"]')
     await waitPremium(page, '10000.00')
     await waitText(page, '#q-maturity', /52,765\.68|52765\.68/)
+    await gotoQuoteStep(page, 2)
     await noOverflow(page, 'mobile quote savings')
     await shot(page, 'mobile-quote-savings.png')
 
-    // Advisor knowledge + drawer + result card fit within 390px.
-    await gotoView(page, 'advisor')
-    await page.waitForSelector('.intent-tag', { timeout: 15000 })
+    // Embedded assistant knowledge + drawer + result card fit within 390px.
+    await page.waitForSelector('#assistant-card #chat-messages', { timeout: 15000 })
     await noOverflow(page, 'mobile advisor')
     let reply = await sendChat(page, '晴湾的等待期和免赔额是多少？')
     if (!LIVE) assert.match(reply, /30/)
@@ -1518,7 +1655,7 @@ async function testMobile(browser, errors, baseUrl) {
     )
     assert.match(reply, /标准承保/)
     const cardText = await text(page, '.uw-card')
-    assert.match(cardText, /underwritingId/)
+    assert.match(cardText, /核保编号/)
     await noOverflow(page, 'mobile underwriting card')
     await shot(page, 'mobile-advisor.png')
 

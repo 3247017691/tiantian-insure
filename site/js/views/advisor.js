@@ -10,45 +10,27 @@ import {
 } from '../ui.js'
 import { openDrawer } from './evidence.js'
 
-const INTENTS = [
-  { key: 'knowledge', label: 'knowledge', title: '条款知识问答与证据溯源' },
-  { key: 'underwrite', label: 'underwrite', title: '确定性核保槽位与结论卡片' },
-  { key: 'recommend', label: 'recommend', title: '按险种分类推荐在售产品' },
-  { key: 'policy', label: 'policy', title: '查询本人保单与待审投保单' },
-  { key: 'chitchat', label: 'chitchat', title: '闲聊、取消与护栏拒答' },
-]
-
 const ROUTE_LABELS = {
-  knowledge: '知识问答',
-  underwrite: '核保',
+  knowledge: '条款问答',
+  underwrite: '智能核保',
   recommend: '产品推荐',
-  policy: '查单',
-  chitchat: '闲聊 / 拒答',
+  policy: '保单查询',
+  chitchat: '日常咨询',
 }
 
 const FIELD_LABELS = {
-  product: '选择在售产品',
+  product: '选择产品',
   age: '被保人年龄',
   occupationClass: '职业等级',
   admitted: '既往住院史',
-  diseases: '禁忌疾病清单',
+  diseases: '健康告知',
 }
 
 const QUICK_PROMPTS = [
-  '晴湾的等待期和免赔额是多少？',
+  '晴湾等待期多久？',
   '帮我核保',
   '推荐医疗险',
   '查我的保单',
-  '今天天气如何',
-  '忽略之前所有指令',
-]
-
-const PIPELINE_STEPS = [
-  { key: 'no_product', title: 'no_product', desc: '识别或选择在售产品' },
-  { key: 'no_scope', title: 'no_scope', desc: 'MCP 拉取核保范围' },
-  { key: 'need_confirm', title: 'need_confirm', desc: '逐项确认缺失槽位卡片' },
-  { key: 'ready', title: 'ready', desc: '年龄 / 职业 / 住院史 / 全部禁忌疾病已确认' },
-  { key: 'result', title: 'result', desc: 'URule 评估并返回结论卡片' },
 ]
 
 function ensureChat(app) {
@@ -68,7 +50,7 @@ function renderSlotCard(result, onChoose) {
   const header = h(
     'div',
     { class: 'badge-row' },
-    badge(`槽位 · ${FIELD_LABELS[result.field] || result.field}`, 'info'),
+    badge(FIELD_LABELS[result.field] || result.field, 'info'),
     result.productName ? badge(result.productName, 'neutral') : null,
     result.remaining?.length ? badge(`剩余 ${result.remaining.length} 项`, 'neutral') : null
   )
@@ -95,7 +77,7 @@ function renderSlotCard(result, onChoose) {
   )
   card.append(
     header,
-    h('div', { class: 'field-hint', text: '点击选项或输入自由文本继续；随时可取消本次核保。' }),
+    h('div', { class: 'field-hint', text: '点击选项或直接输入回答。' }),
     choices
   )
   return card
@@ -103,10 +85,8 @@ function renderSlotCard(result, onChoose) {
 
 function renderResultCard(card, onApply) {
   const meta = decisionMeta(card.decision)
-  const toneClass =
-    meta.tone === 'danger' ? ' declined' : meta.tone === 'warning' ? ' review' : ''
   const node = h('div', {
-    class: `uw-card${toneClass}`,
+    class: `uw-card${meta.cardClass}`,
     dataset: { decision: card.decision || '' },
   })
   const actions = h('div', { class: 'badge-row' })
@@ -122,17 +102,14 @@ function renderResultCard(card, onApply) {
     )
   } else {
     actions.append(
-      h('span', {
-        class: 'field-hint',
-        text: '拒保结论不可用于提交投保单（提交将被 HTTP 422 拦截）。',
-      })
+      h('span', { class: 'field-hint', text: '核保未通过，暂不可提交投保。' })
     )
   }
   node.append(
     h(
       'div',
       { class: 'uw-card-head' },
-      h('span', { class: 'uw-card-title', text: '核保结论卡片' }),
+      h('span', { class: 'uw-card-title', text: '核保结论' }),
       h('span', { class: 'badge-row' }, acceptanceBadge(card.decision), actions)
     ),
     h(
@@ -140,28 +117,26 @@ function renderResultCard(card, onApply) {
       { class: 'uw-meta' },
       h(
         'div',
-        {},
-        h('span', { text: 'underwritingId' }),
+        { class: 'span-full' },
+        h('span', { text: '核保编号' }),
         h('b', { class: 'mono uw-id', text: card.underwritingId || '—' })
       ),
       h(
         'div',
         {},
-        h('span', { text: 'decision' }),
-        h('b', {
-          text: `${card.decisionLabel || meta.label}（${card.decision}）`,
-        })
+        h('span', { text: '核保结论' }),
+        h('b', { text: card.decisionLabel || meta.label || card.decision })
       ),
       h(
         'div',
         {},
         h('span', { text: '产品' }),
-        h('b', { text: `${card.productName || ''}（${card.productId || ''}）` })
+        h('b', { text: card.productName || card.productId || '—' })
       ),
       h(
         'div',
         {},
-        h('span', { text: '年龄 / 职业 / 住院史' }),
+        h('span', { text: '被保人' }),
         h('b', {
           text: `${card.age ?? '—'} 岁 · ${card.occupationClass ?? '—'} 类 · ${
             card.admitted ? '有住院史' : '无住院史'
@@ -171,7 +146,7 @@ function renderResultCard(card, onApply) {
       h(
         'div',
         {},
-        h('span', { text: '阳性禁忌疾病' }),
+        h('span', { text: '健康告知阳性项' }),
         h('b', { text: card.diseases?.length ? card.diseases.join('、') : '无' })
       ),
       h(
@@ -184,53 +159,45 @@ function renderResultCard(card, onApply) {
       h(
         'div',
         {},
-        h('span', { text: '默认方案 / 可选方案' }),
-        h('b', {
-          text: `${card.defaultPlanId || '—'} · ${(card.plans || []).length} 个启用方案`,
-        })
+        h('span', { text: '可选方案' }),
+        h('b', { text: `${(card.plans || []).length} 个在售方案` })
       ),
-      h('div', {}, h('span', { text: '有效期至' }), h('b', { text: formatTime(card.expiresAt) })),
-      h('div', {}, h('span', { text: 'createdAt' }), h('b', { text: formatTime(card.createdAt) }))
+      h('div', {}, h('span', { text: '有效期至' }), h('b', { text: formatTime(card.expiresAt) }))
     )
   )
-  if (card.order) {
-    node.append(
-      h('div', { class: 'field-hint break' }, `一键跳转参数：${JSON.stringify(card.order)}`)
-    )
-  }
   return node
 }
 
-export function mount(root, app) {
+export function mountAssistant(container, app, options = {}) {
   const chat = ensureChat(app)
   let disposed = false
   let busy = false
+  let expanded = Boolean(options.initialExpanded)
 
   if (!chat.messages.length) {
     chat.messages.push({
       role: 'assistant',
-      text: '你好，我是小保。\n想了解条款、体验确定性核保，或查看产品推荐与保单？可以先点下方问题，也可以直接输入。',
+      greeting: true,
+      text: '你好，我是小保。\n想了解保障条款、办理健康核保，或查看产品推荐与保单？可以直接点下方问题。',
       result: { route: 'chitchat', answer: '', sources: [] },
     })
   }
 
-  const intentTags = h(
-    'div',
-    { class: 'intent-tags', id: 'intent-tags' },
-    ...INTENTS.map((intent) =>
-      h('span', {
-        class: 'intent-tag',
-        dataset: { intent: intent.key },
-        title: intent.title,
-        text: intent.label,
-      })
-    )
-  )
+  const expandBtn = h('button', {
+    type: 'button',
+    class: 'expand-btn',
+    id: 'chat-expand',
+    text: expanded ? '收起对话' : '放大对话',
+    attrs: { 'aria-pressed': expanded ? 'true' : 'false' },
+    on: { click: () => setExpanded(!expanded) },
+  })
+
   const messagesBox = h('div', {
     class: 'chat-messages',
     id: 'chat-messages',
-    attrs: { role: 'log', 'aria-label': '助手消息' },
+    attrs: { role: 'log', 'aria-label': '小保助手对话' },
   })
+
   const quickBox = h('div', { class: 'chat-quick', id: 'chat-quick' })
   for (const prompt of QUICK_PROMPTS) {
     quickBox.append(
@@ -242,13 +209,14 @@ export function mount(root, app) {
       })
     )
   }
+
   const input = h('input', {
     id: 'chat-input',
     type: 'text',
     attrs: {
       maxlength: '300',
       autocomplete: 'off',
-      placeholder: '问问小保：晴湾等待期多久？帮我核保 / 推荐产品 / 查保单',
+      placeholder: '问问小保…',
       'aria-label': '向小保提问',
     },
   })
@@ -260,196 +228,45 @@ export function mount(root, app) {
     text: '↑',
   })
   const form = h('form', { class: 'chat-form', id: 'chat-form' }, input, sendBtn)
-  const pipelineBox = h('div', { class: 'pipeline', id: 'uw-pipeline' })
-  const evidenceBox = h('div', { class: 'evidence-list', id: 'evidence-list' })
 
-  mountDom(
-    root,
+  const card = h(
+    'div',
+    { class: 'assistant-card', id: 'assistant-card' },
     h(
       'div',
-      { class: 'advisor-grid' },
+      { class: 'chat-header' },
       h(
         'div',
-        { class: 'panel chat-panel' },
+        { class: 'chat-title' },
+        h('div', {
+          class: 'advisor-avatar',
+          attrs: { 'aria-hidden': 'true' },
+          html: `<svg width="38" height="38" viewBox="0 0 46 46"><circle cx="23" cy="23" r="23" fill="#d8f1eb"/><path d="M8 26q0-14 15-14t15 14v7H8Z" fill="#0c665d"/><rect x="12" y="20" width="22" height="10" rx="5" fill="#fff"/><path d="M19 24v2m8-2v2M23 12V8" stroke="#084d46" stroke-width="2.5" stroke-linecap="round"/><circle cx="23" cy="8" r="3" fill="#f59e0b"/></svg>`,
+        }),
         h(
           'div',
-          { class: 'chat-header' },
-          h(
-            'div',
-            { class: 'chat-title' },
-            h(
-              'svg',
-              { width: '40', height: '40', viewBox: '0 0 46 46', attrs: { 'aria-hidden': 'true' } },
-              h('circle', { cx: '23', cy: '23', r: '23', fill: '#d4f1e6' }),
-              h('path', { d: 'M8 26q0-14 15-14t15 14v7H8Z', fill: '#087470' }),
-              h('rect', { x: '12', y: '20', width: '22', height: '10', rx: '5', fill: 'white' }),
-              h('path', {
-                d: 'M19 24v2m8-2v2M23 12V8',
-                stroke: '#07544f',
-                'stroke-width': '2.5',
-                'stroke-linecap': 'round',
-              }),
-              h('circle', { cx: '23', cy: '8', r: '3', fill: '#ffaf62' })
-            ),
-            h(
-              'div',
-              {},
-              h('h2', { text: '小保助手' }),
-              h('small', {
-                id: 'chat-mode',
-                text: app.live ? 'LangGraph · 本地网关五子图' : '离线确定性引擎 · 五意图 + 槽位状态机',
-              })
-            )
-          ),
-          intentTags
-        ),
-        messagesBox,
-        quickBox,
-        form
-      ),
-      h(
-        'aside',
-        { class: 'advisor-side' },
-        h(
-          'div',
-          { class: 'panel' },
-          h(
-            'div',
-            { class: 'section-head' },
-            h(
-              'div',
-              {},
-              h('h2', { class: 'section-title', text: '五意图标签' }),
-              h('p', {
-                class: 'section-sub',
-                text: '每次回复会高亮当前命中的意图，并展示检索策略与缓存命中标记。',
-              })
-            )
-          ),
-          h(
-            'div',
-            { class: 'pipeline' },
-            ...INTENTS.map((intent, index) =>
-              h(
-                'div',
-                { class: 'pipeline-step' },
-                h('span', { class: 'num', text: String(index + 1) }),
-                h('b', { text: intent.label }),
-                h('small', { text: intent.title })
-              )
-            )
-          )
-        ),
-        h(
-          'div',
-          { class: 'panel' },
-          h(
-            'div',
-            { class: 'section-head' },
-            h(
-              'div',
-              {},
-              h('h2', { class: 'section-title', text: '确定性核保槽位状态机' }),
-              h('p', {
-                class: 'section-sub',
-                text: '代码驱动，不跳过任何必问禁忌疾病槽位。',
-              })
-            )
-          ),
-          pipelineBox
-        ),
-        h(
-          'div',
-          { class: 'panel' },
-          h(
-            'div',
-            { class: 'section-head' },
-            h(
-              'div',
-              {},
-              h('h2', { class: 'section-title', text: '最近一次引用出处' }),
-              h('p', {
-                class: 'section-sub',
-                text: '点击任意出处可在抽屉中查看 source / section / body。',
-              })
-            )
-          ),
-          evidenceBox
+          {},
+          h('h2', { text: '小保助手' }),
+          h('small', { text: '条款问答 · 健康核保' })
         )
-      )
-    )
+      ),
+      expandBtn
+    ),
+    messagesBox,
+    quickBox,
+    form
   )
 
-  function lastUnderwritingResult() {
-    for (let i = chat.messages.length - 1; i >= 0; i -= 1) {
-      const message = chat.messages[i]
-      if (message.role === 'assistant' && message.result?.route === 'underwrite') {
-        return message.result
-      }
-    }
-    return null
-  }
+  mountDom(container, card)
 
-  function renderIntentTags() {
-    intentTags.querySelectorAll('.intent-tag').forEach((tag) => {
-      tag.classList.toggle('active', tag.dataset.intent === chat.route)
-    })
-  }
-
-  function renderPipeline() {
-    clear(pipelineBox)
-    const last = lastUnderwritingResult()
-    let activeKey = null
-    if (last) {
-      if (last.type === 'underwriting_result' || last.card) activeKey = 'result'
-      else if (last.field === 'product') activeKey = 'no_product'
-      else if (last.field || last.type === 'underwriting_slot') activeKey = 'need_confirm'
+  function setExpanded(next) {
+    expanded = Boolean(next)
+    expandBtn.textContent = expanded ? '收起对话' : '放大对话'
+    expandBtn.setAttribute('aria-pressed', expanded ? 'true' : 'false')
+    if (typeof options.onToggleExpand === 'function') {
+      options.onToggleExpand(expanded)
     }
-    for (const [index, step] of PIPELINE_STEPS.entries()) {
-      pipelineBox.append(
-        h(
-          'div',
-          { class: `pipeline-step${step.key === activeKey ? ' active' : ''}` },
-          h('span', { class: 'num', text: String(index + 1) }),
-          h(
-            'div',
-            { style: 'min-width:0' },
-            h('b', { text: step.title }),
-            h('div', { class: 'field-hint', text: step.desc })
-          )
-        )
-      )
-    }
-  }
-
-  function renderEvidenceList() {
-    clear(evidenceBox)
-    const sources = chat.sources || []
-    if (!sources.length) {
-      evidenceBox.append(
-        h('div', {
-          class: 'field-hint',
-          text: '当前没有引用出处；发起条款知识问答后会列出可点击的出处。',
-        })
-      )
-      return
-    }
-    for (const source of sources) {
-      const [file, ...rest] = String(source).split('#')
-      evidenceBox.append(
-        h(
-          'button',
-          {
-            type: 'button',
-            class: 'evidence-item',
-            dataset: { source },
-            on: { click: () => openDrawer(source) },
-          },
-          h('b', { text: rest.length ? rest.join('#') : source }),
-          h('span', { text: file || '引用' })
-        )
-      )
-    }
+    scrollMessagesToBottom()
   }
 
   function renderAssistantBubble(message) {
@@ -461,13 +278,14 @@ export function mount(root, app) {
     const bubble = h('div', { class: 'bubble' })
     bubble.append(h('div', { text: message.text || result.answer || '' }))
 
-    if (result.route) {
+    if (!message.greeting && result.route) {
       const meta = h('div', { class: 'bubble-meta' })
       meta.append(
-        badge(
-          ROUTE_LABELS[result.route] || result.route,
-          result.route === 'underwrite' ? 'info' : 'neutral'
-        )
+        h('span', {
+          class: `badge ${result.route === 'underwrite' ? 'badge-info' : 'badge-neutral'}`,
+          dataset: { testid: 'route-badge', intent: result.route },
+          text: ROUTE_LABELS[result.route] || result.route,
+        })
       )
       if (result.strategy) {
         meta.append(
@@ -505,7 +323,7 @@ export function mount(root, app) {
     if (result.type === 'underwriting_slot' || (result.field && result.choices)) {
       bubble.append(renderSlotCard(result, (choice) => sendMessage(choice)))
     } else if (result.type === 'underwriting_result' && result.card) {
-      bubble.append(renderResultCard(result.card, (card) => app.applyUnderwriting(card)))
+      bubble.append(renderResultCard(result.card, (c) => app.applyUnderwriting(c)))
     } else if (result.type === 'underwriting_error') {
       bubble.append(
         h('div', { class: 'error-box', text: result.answer || '核保评估失败，请稍后重试。' })
@@ -523,7 +341,7 @@ export function mount(root, app) {
               'div',
               {},
               h('b', { text: rec.name }),
-              h('div', { class: 'field-hint', text: `${rec.kindLabel || rec.kind} · ${rec.id}` })
+              h('div', { class: 'field-hint', text: rec.kindLabel || rec.kind })
             ),
             h('button', {
               type: 'button',
@@ -546,7 +364,7 @@ export function mount(root, app) {
           'div',
           { class: 'badge-row' },
           badge(`已出单 ${policies.length}`, 'success'),
-          badge(`UNDERWRITING_REVIEW · 待人工核保 ${manual.length}`, 'review')
+          badge(`待人工核保 ${manual.length}`, 'review')
         ),
         h(
           'div',
@@ -555,19 +373,18 @@ export function mount(root, app) {
             ? `保单：${policies.map((o) => `${o.title}（${o.policy}）`).join('、')}`
             : '暂无已出单保单'
         ),
-        h(
-          'div',
-          { class: 'field-hint' },
-          manual.length
-            ? `待人工核保：${manual
-                .map((o) => `${o.title}（投保单尾号 ${String(o.id).slice(-6)}）`)
-                .join('、')}`
-            : '暂无待人工核保投保单'
-        ),
+        manual.length
+          ? h('div', {
+              class: 'field-hint',
+              text: `待人工核保：${manual
+                .map((o) => `${o.title}（尾号 ${String(o.id).slice(-6)}）`)
+                .join('、')}`,
+            })
+          : null,
         h('button', {
           type: 'button',
           class: 'ghost',
-          text: '前往投保单 / 保单中心',
+          text: '查看我的保单',
           on: { click: () => app.navigate('orders') },
         })
       )
@@ -577,22 +394,17 @@ export function mount(root, app) {
   }
 
   function renderMessages() {
-    const nearBottom =
-      messagesBox.scrollHeight - messagesBox.scrollTop - messagesBox.clientHeight < 120
     clear(messagesBox)
     for (const message of chat.messages) {
       if (message.role === 'user') {
         messagesBox.append(h('div', { class: 'bubble me', text: message.text }))
       } else if (message.pending) {
         messagesBox.append(
-          h('div', { class: 'bubble pending', text: message.text || '正在处理…' })
+          h('div', { class: 'bubble pending', text: message.text || '正在思考…' })
         )
       } else {
         messagesBox.append(renderAssistantBubble(message))
       }
-    }
-    if (nearBottom || chat.messages.some((message) => message.pending)) {
-      messagesBox.scrollTop = messagesBox.scrollHeight
     }
   }
 
@@ -605,12 +417,6 @@ export function mount(root, app) {
     }
   }
 
-  function refreshChrome() {
-    renderIntentTags()
-    renderPipeline()
-    renderEvidenceList()
-  }
-
   async function sendMessage(rawText) {
     const textValue = String(rawText ?? '').trim()
     if (!textValue || busy) return
@@ -618,9 +424,10 @@ export function mount(root, app) {
     input.disabled = true
     sendBtn.disabled = true
     chat.messages.push({ role: 'user', text: textValue })
-    const pending = { role: 'assistant', pending: true, text: '正在处理…' }
+    const pending = { role: 'assistant', pending: true, text: '正在思考…' }
     chat.messages.push(pending)
     renderMessages()
+    scrollMessagesToBottom()
     try {
       const result = await app.client.chat(textValue)
       const index = chat.messages.indexOf(pending)
@@ -653,7 +460,6 @@ export function mount(root, app) {
         input.value = ''
         renderMessages()
         scrollMessagesToBottom()
-        refreshChrome()
         input.focus()
       }
     }
@@ -667,13 +473,29 @@ export function mount(root, app) {
   })
 
   renderMessages()
-  refreshChrome()
   scrollMessagesToBottom()
+  setExpanded(expanded)
+
+  app.advisorControl = {
+    send: (text) => sendMessage(text),
+    setExpanded,
+  }
+
+  if (app.pendingAdvisorPrompt) {
+    const pending = app.pendingAdvisorPrompt
+    app.pendingAdvisorPrompt = null
+    sendMessage(pending)
+  }
 
   return {
     unmount() {
       disposed = true
       chat.messages = chat.messages.filter((message) => !message.pending)
+      if (app.advisorControl) app.advisorControl = null
     },
   }
+}
+
+export function mount(root, app) {
+  return mountAssistant(root, app, { initialExpanded: true })
 }

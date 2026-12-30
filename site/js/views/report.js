@@ -22,9 +22,9 @@ const CONFIG_CLASS = {
 }
 
 const CONFIG_DOT_COLOR = {
-  bm25: '#4e8f8a',
-  dense: '#4a78b5',
-  hybrid: '#d48b3a',
+  bm25: '#0c665d',
+  dense: '#2b6cb0',
+  hybrid: '#d97706',
 }
 
 const CATEGORY_LABELS = {
@@ -227,7 +227,7 @@ function renderOverallTable(configs) {
   })
   return h(
     'div',
-    { class: 'table-wrap' },
+    { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '评测数据表' },
     h(
       'table',
       { class: 'data-table report-table', id: 'report-metrics-table' },
@@ -253,7 +253,7 @@ function renderHitTable(configs) {
   })
   return h(
     'div',
-    { class: 'table-wrap' },
+    { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '评测数据表' },
     h(
       'table',
       { class: 'data-table', id: 'report-hit-table' },
@@ -295,7 +295,7 @@ function renderLatencyTable(configs) {
   })
   return h(
     'div',
-    { class: 'table-wrap' },
+    { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '评测数据表' },
     h(
       'table',
       { class: 'data-table', id: 'report-latency-table' },
@@ -342,7 +342,7 @@ function renderCategoryTable(configs) {
   }
   return h(
     'div',
-    { class: 'table-wrap' },
+    { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '评测数据表' },
     h(
       'table',
       { class: 'data-table', id: 'report-category-table' },
@@ -400,7 +400,7 @@ function renderCasesTable(configs) {
   }
   return h(
     'div',
-    { class: 'table-wrap' },
+    { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '评测数据表' },
     h(
       'table',
       { class: 'data-table', id: 'report-cases-table' },
@@ -462,7 +462,7 @@ function renderBadCases(badCases) {
       card.append(
         h(
           'div',
-          { class: 'table-wrap' },
+          { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '评测数据表' },
           h(
             'table',
             { class: 'data-table' },
@@ -580,7 +580,7 @@ function renderBenchmarks(container, payload) {
       metaParts.length ? h('div', { class: 'benchmark-note', text: metaParts.join(' · ') }) : null,
       h(
         'div',
-        { class: 'table-wrap' },
+        { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '评测数据表' },
         h(
           'table',
           { class: 'data-table', id: 'report-benchmarks-table' },
@@ -603,48 +603,23 @@ function renderReport(root, data, benchmarks) {
   const benchmarksBox = h('div', { id: 'report-benchmarks' })
   renderBenchmarks(benchmarksBox, benchmarks)
 
-  const content = h(
+  let activeTab = 'ablation'
+  const tabBar = h('div', {
+    class: 'subtabs',
+    id: 'report-tabs',
+    attrs: { role: 'tablist', 'aria-label': '评测报告模块' },
+  })
+  const tabDefs = [
+    { key: 'ablation', label: 'RAG 消融对比' },
+    { key: 'cases', label: 'Bad Case 与明细' },
+    { key: 'benchmarks', label: '性能基准' },
+  ]
+  const tabButtons = {}
+  const tabPanels = {}
+
+  tabPanels.ablation = h(
     'div',
-    { class: 'view report-content', id: 'report-content' },
-    h(
-      'div',
-      { class: 'panel' },
-      h(
-        'div',
-        { class: 'report-hero' },
-        h(
-          'div',
-          {},
-          h(
-            'div',
-            { class: 'badge-row' },
-            badge(`RAGAS 消融 · ${dataset.count ?? 50} 题`, 'info'),
-            badge(`schema v${data.schema_version ?? 1}`, 'neutral'),
-            badge(data.ragas?.enabled ? 'RAGAS 已启用' : '离线评测', 'success'),
-            badge(`model ${data.model || '—'}`, 'neutral')
-          ),
-          h('h1', { style: 'font-size:clamp(24px,2.6vw,32px);margin:10px 0 8px', text: 'RAG 消融与基准报告' }),
-          h('p', {
-            class: 'section-sub',
-            text: `50 题分级评测集 · BM25 / Dense-Only / Hybrid + Rerank 三组消融 · 四指标对比、命中率、拒答拦截、缓存提速与 Bad Case 复盘`,
-          }),
-          h('div', {
-            class: 'field-hint',
-            id: 'report-status',
-            style: 'margin-top:8px',
-            text: `已加载 data/evaluation.json · 生成时间 ${data.generated_at || '—'} · 语料版本 ${data.corpus?.version || '—'}（${data.corpus?.chunks ?? '—'} 切片）`,
-          })
-        ),
-        h(
-          'div',
-          { class: 'badge-row' },
-          badge(`Bad Case ${badCases.length}`, 'warning'),
-          badge(`缓存后端 ${data.environment?.cache_backend || '—'}`, 'neutral'),
-          badge(`预算 ${data.budget?.used_rmb ?? '—'} / ${data.budget?.cap_rmb ?? '—'} 元`, 'neutral')
-        )
-      ),
-      renderMetaTiles(data)
-    ),
+    { class: 'tab-panel', id: 'report-panel-ablation', attrs: { role: 'tabpanel' } },
     h(
       'div',
       { class: 'panel' },
@@ -657,12 +632,12 @@ function renderReport(root, data, benchmarks) {
           h('h2', { class: 'section-title', text: 'RAGAS 四指标消融对比' }),
           h('p', {
             class: 'section-sub',
-            text: `Faithfulness / Answer Relevancy / Context Precision / Context Recall 在可回答题（${configs[0]?.metrics?.answerable_total ?? 36} 题，有效上下文）上计算；${data.ragas?.policy || ''}`,
+            text: `可回答题（${configs[0]?.metrics?.answerable_total ?? 36} 题）上的三组检索方案对比。`,
           })
         )
       ),
       renderMetricChart(configs, METRICS, 'report-metrics-chart'),
-      h('div', { style: 'margin-top:14px' }, renderOverallTable(configs))
+      h('div', { style: 'margin-top:16px' }, renderOverallTable(configs))
     ),
     h(
       'div',
@@ -673,10 +648,10 @@ function renderReport(root, data, benchmarks) {
         h(
           'div',
           {},
-          h('h2', { class: 'section-title', text: 'Hit@1 / Hit@3、拒答拦截、延迟与 FAQ 缓存' }),
+          h('h2', { class: 'section-title', text: '命中率、拒答拦截与缓存提速' }),
           h('p', {
             class: 'section-sub',
-            text: '检索命中与拒答/拦截独立统计；延迟为端到端耗时，缓存提速为同一题目未命中 vs 命中延迟比。',
+            text: '检索命中、安全拒答与 FAQ 缓存耗时对比。',
           })
         )
       ),
@@ -710,36 +685,12 @@ function renderReport(root, data, benchmarks) {
           renderLatencyTable(configs)
         )
       )
-    ),
-    h(
-      'div',
-      { class: 'panel' },
-      h(
-        'div',
-        { class: 'section-head' },
-        h(
-          'div',
-          {},
-          h('h2', { class: 'section-title', text: '分题型表现与逐题明细' }),
-          h('p', {
-            class: 'section-sub',
-            text: '按单跳、多跳、免责陷阱、无法回答拒答与非保险拦截拆分；逐题表保留 50 题延迟与 Hit@3。',
-          })
-        )
-      ),
-      h(
-        'details',
-        { class: 'snapshot-details', open: false },
-        h('summary', { text: '分题型表现（by_category）' }),
-        h('div', { class: 'snapshot-body' }, renderCategoryTable(configs))
-      ),
-      h(
-        'details',
-        { class: 'snapshot-details', open: false, style: 'margin-top:10px' },
-        h('summary', { text: `逐题耗时与命中（${configs[0]?.cases?.length ?? dataset.count ?? 0} 题）` }),
-        h('div', { class: 'snapshot-body' }, renderCasesTable(configs))
-      )
-    ),
+    )
+  )
+
+  tabPanels.cases = h(
+    'div',
+    { class: 'tab-panel', id: 'report-panel-cases', attrs: { role: 'tabpanel' }, hidden: true },
     h(
       'div',
       { class: 'panel' },
@@ -752,7 +703,7 @@ function renderReport(root, data, benchmarks) {
           h('h2', { class: 'section-title', text: 'Bad Case 归因与改进复测' }),
           h('p', {
             class: 'section-sub',
-            text: `来自真实评测的 ${badCases.length} 个典型 Bad Case：现象、错误原因、改进措施、三配置观测对比与定向复测结果。`,
+            text: `${badCases.length} 个典型案例的现象、原因、改进措施与复测结果。`,
           })
         )
       ),
@@ -767,15 +718,115 @@ function renderReport(root, data, benchmarks) {
         h(
           'div',
           {},
-          h('h2', { class: 'section-title', text: '性能基准对比（本机单机实测）' }),
+          h('h2', { class: 'section-title', text: '分题型与逐题明细' }),
           h('p', {
             class: 'section-sub',
-            text: '读取 site/data/benchmarks.json（由 scripts/benchmarks.py 生成）；缺失或为空时优雅降级，不影响评测报告展示。',
+            text: '按题型维度与逐题耗时拆分，点击展开查看。',
+          })
+        )
+      ),
+      h(
+        'details',
+        { class: 'snapshot-details', open: false },
+        h('summary', { text: '分题型表现' }),
+        h('div', { class: 'snapshot-body' }, renderCategoryTable(configs))
+      ),
+      h(
+        'details',
+        { class: 'snapshot-details', open: false, style: 'margin-top:10px' },
+        h('summary', { text: `逐题耗时与命中（${configs[0]?.cases?.length ?? dataset.count ?? 0} 题）` }),
+        h('div', { class: 'snapshot-body' }, renderCasesTable(configs))
+      )
+    )
+  )
+
+  tabPanels.benchmarks = h(
+    'div',
+    { class: 'tab-panel', id: 'report-panel-benchmarks', attrs: { role: 'tabpanel' }, hidden: true },
+    h(
+      'div',
+      { class: 'panel' },
+      h(
+        'div',
+        { class: 'section-head' },
+        h(
+          'div',
+          {},
+          h('h2', { class: 'section-title', text: '性能基准对比' }),
+          h('p', {
+            class: 'section-sub',
+            text: '异步入库、预统计聚合与缓存命中的实测对比数据。',
           })
         )
       ),
       benchmarksBox
     )
+  )
+
+  function setTab(nextKey) {
+    activeTab = tabDefs.some((d) => d.key === nextKey) ? nextKey : 'ablation'
+    for (const def of tabDefs) {
+      const selected = def.key === activeTab
+      tabButtons[def.key].classList.toggle('active', selected)
+      tabButtons[def.key].setAttribute('aria-selected', selected ? 'true' : 'false')
+      tabPanels[def.key].hidden = !selected
+    }
+  }
+
+  for (const def of tabDefs) {
+    const btn = h('button', {
+      type: 'button',
+      class: `subtab${def.key === activeTab ? ' active' : ''}`,
+      dataset: { reportTab: def.key },
+      attrs: {
+        role: 'tab',
+        'aria-selected': def.key === activeTab ? 'true' : 'false',
+      },
+      text: def.label,
+      on: { click: () => setTab(def.key) },
+    })
+    tabButtons[def.key] = btn
+    tabBar.append(btn)
+  }
+
+  const content = h(
+    'div',
+    { class: 'view report-content', id: 'report-content' },
+    h(
+      'div',
+      { class: 'panel' },
+      h(
+        'div',
+        { class: 'report-hero' },
+        h(
+          'div',
+          {},
+          h(
+            'div',
+            { class: 'badge-row' },
+            badge(`RAGAS 消融 · ${dataset.count ?? 50} 题`, 'info'),
+            badge(data.ragas?.enabled ? 'RAGAS 已启用' : '离线评测', 'success'),
+            badge(`模型 ${data.model || '—'}`, 'neutral')
+          ),
+          h('h1', { style: 'font-size:clamp(22px,2.4vw,28px);margin:10px 0 6px', text: '评测与基准报告' }),
+          h('p', {
+            class: 'section-sub',
+            text: '50 题保险评测集消融实验与本机性能基准',
+          })
+        ),
+        h(
+          'div',
+          { class: 'badge-row' },
+          badge(`Bad Case ${badCases.length}`, 'warning'),
+          badge(`预算 ${data.budget?.used_rmb ?? '—'} / ${data.budget?.cap_rmb ?? '—'} 元`, 'neutral')
+        )
+      ),
+      renderMetaTiles(data)
+    ),
+    tabBar,
+    tabPanels.ablation,
+    tabPanels.cases,
+    tabPanels.benchmarks
   )
   mountDom(root, content)
 }

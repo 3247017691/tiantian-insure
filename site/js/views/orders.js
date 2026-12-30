@@ -93,10 +93,10 @@ export function mount(root, app) {
         h(
           'div',
           {},
-          h('h2', { class: 'section-title', text: '投保单与保单中心' }),
+          h('h2', { class: 'section-title', text: '我的保单与投保单' }),
           h('p', {
             class: 'section-sub',
-            text: `访客 ${app.session.visitor.slice(0, 8)}… · 投保单状态机：QUEUED → PENDING → ISSUED / CLOSED，人工复核分支 UNDERWRITING_REVIEW`,
+            text: '查看投保进度、完成支付与管理电子保单',
           })
         ),
         h('div', { class: 'section-actions' }, countsBox, refreshBtn, goQuoteBtn)
@@ -207,7 +207,7 @@ export function mount(root, app) {
         ),
         h('div', {
           class: 'order-sub break',
-          text: `投保单号 ${order.id} · 提交时间 ${formatTime(order.snapshot?.capturedAt)} · 幂等请求号已防重`,
+          text: `投保单号 ${order.id} · 提交时间 ${formatTime(order.snapshot?.capturedAt)}`,
         })
       ),
       h(
@@ -223,7 +223,7 @@ export function mount(root, app) {
       card.append(
         h('div', {
           class: 'review-hint',
-          text: '等待运营人工审核：审核通过后流转为 PENDING 并重置支付过期窗口；审核拒绝或复核超时（到达 expires 截止时间）则关单为 CLOSED。待人工核保期间禁止模拟支付与支付宝沙箱下单。',
+          text: '正在等待人工核保审核，通过后将开放支付。',
         })
       )
     }
@@ -257,7 +257,7 @@ export function mount(root, app) {
         h(
           'div',
           { class: 'pay-row' },
-          h('span', { text: '异步受理中，等待进入 PENDING；' }),
+          h('span', { text: '投保单受理中，请稍候。' }),
           h('span', {
             class: 'countdown',
             dataset: { expires: String(order.expires) },
@@ -268,7 +268,7 @@ export function mount(root, app) {
             class: 'primary',
             dataset: { testid: 'pay-order', orderId: order.id },
             disabled: true,
-            text: '等待受理…',
+            text: '受理中…',
           })
         )
       )
@@ -282,9 +282,9 @@ export function mount(root, app) {
             class: 'primary',
             dataset: { testid: 'pay-order', orderId: order.id },
             disabled: true,
-            text: '待人工核保（暂不可支付）',
+            text: '等待审核',
           }),
-          h('span', { text: '运营审核通过后可继续支付；当前支付动作已禁用。' })
+          h('span', { text: '审核通过后可继续支付。' })
         )
       )
     } else if (order.state === 'ISSUED') {
@@ -295,35 +295,29 @@ export function mount(root, app) {
           h(
             'div',
             {},
-            h('div', { class: 'field-hint', text: '保单号（唯一凭证）' }),
+            h('div', { class: 'field-hint', text: '电子保单号' }),
             h('div', { class: 'policy-no', text: policy || `TT-${order.id}` })
-          ),
-          h('div', {
-            class: 'field-hint',
-            text: '支付确认成功并生成唯一保单；同一投保单重复确认不会产生第二份保单。',
-          })
+          )
         )
       )
     } else if (order.state === 'CLOSED') {
       card.append(
         h('div', {
           class: 'info-box',
-          text: '投保单已关闭（CLOSED）：支付超时、人工复核拒绝或复核超时；关单不影响已出单的 ISSUED 保单。',
+          text: '投保单已关闭（支付超时或审核未通过）。',
         })
       )
     }
 
-    const details = h('details', { class: 'snapshot-details', open: true })
+    const details = h('details', { class: 'snapshot-details' })
     details.append(
       h(
         'summary',
         {},
-        h('span', { text: '锁价快照（不可变）' }),
+        h('span', { class: 'detail-accordion-title', text: '查看锁价快照' }),
         h('span', {
           class: 'field-hint',
-          text: `v${order.snapshot?.version ?? 1} · 固化于 ${formatTime(
-            order.snapshot?.capturedAt
-          )} · 锁定保费 ¥ ${money(order.premium)}${
+          text: `锁定保费 ¥ ${money(order.premium)}${
             order.snapshot?.underwriting
               ? ` · 核保 ${order.snapshot.underwriting.decision}`
               : ''

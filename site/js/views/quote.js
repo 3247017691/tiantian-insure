@@ -5,20 +5,32 @@ import {
   money,
   plainNumber,
   percent,
-  uuid,
   toast,
   errorText,
   badge,
   decisionMeta,
 } from '../ui.js'
-import {
-  KIND_META,
-  PRODUCT_SHORT_NAMES,
-} from '../engine/catalog-data.js'
+import { KIND_META } from '../engine/catalog-data.js'
+import { mountAssistant } from './advisor.js'
 
-const KIND_LABELS = Object.fromEntries(
-  Object.entries(KIND_META).map(([key, meta]) => [key, meta.label])
-)
+const PRODUCT_ART = {
+  harbor: './bay.svg',
+  peak: './peak.svg',
+  grove: './grove.svg',
+  breeze: './breeze.svg',
+  tide: './tide.svg',
+  pine: './pine.svg',
+}
+
+const PRODUCT_PILL_LABELS = {
+  harbor: '医疗 · 晴湾',
+  peak: '重疾 · 峰岚',
+  grove: '寿险 · 青林',
+  breeze: '意外 · 微风',
+  tide: '储蓄 · 潮汐',
+  pine: '养老 · 松年',
+}
+
 const DEFAULT_AMOUNTS = {
   harbor: 300000,
   peak: 300000,
@@ -28,12 +40,15 @@ const DEFAULT_AMOUNTS = {
   pine: 10000,
 }
 
-function clone(value) {
-  return JSON.parse(JSON.stringify(value))
-}
+const STEP_LABELS = [
+  { num: 1, label: '选择保障方案' },
+  { num: 2, label: '试算保费' },
+  { num: 3, label: '核保与投保' },
+]
 
 export function defaultQuoteState() {
   return {
+    step: 1,
     productId: 'harbor',
     planId: 'harbor-basic',
     form: {
@@ -53,6 +68,8 @@ function ensureState(app) {
   if (!app.session.quote) app.session.quote = defaultQuoteState()
   const state = app.session.quote
   if (!state.form) state.form = defaultQuoteState().form
+  if (![1, 2, 3].includes(Number(state.step))) state.step = 1
+  else state.step = Number(state.step)
   return state
 }
 
@@ -66,7 +83,6 @@ function defaultAmountFor(plan) {
   ) {
     return preferred
   }
-  const fallback = plan.amountMin
   return (
     Math.floor((plan.amountMax - plan.amountMin) / 2 / plan.amountStep) *
       plan.amountStep +
@@ -129,97 +145,60 @@ function factorDisplay(multiplier) {
   return plainNumber(multiplier, 6)
 }
 
-function planSummaryText(plan) {
-  return `${plan.name} · 费率 ${plan.rate} · 等待期 ${plan.waitDays} 天 · 免赔额 ${money(plan.deductible)} 元`
-}
+function renderPlanOption(plan, isSavings, selected, onSelect) {
+  const rateText = isSavings
+    ? `年利率 ${plainNumber(plan.rate * 100, 2)}%`
+    : `基础费率 ${plan.rate}`
+  const factsText = `${rateText} · 等待期 ${plan.waitDays} 天 · 免赔额 ¥ ${money(plan.deductible, 0)} · ${
+    isSavings ? '年缴' : '保额'
+  } ${money(plan.amountMin, 0)}–${money(plan.amountMax, 0)}\u00a0元`
 
-function renderPlanCard(plan, isSavings, selected, onSelect) {
-  const card = h('div', {
-    class: `plan-card${selected ? ' selected' : ''}`,
-    dataset: { plan: plan.id },
-    attrs: { role: 'button', tabindex: '0', 'aria-pressed': selected ? 'true' : 'false' },
-    on: {
-      click: onSelect,
-      keydown: (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          onSelect()
-        }
+  const option = h(
+    'div',
+    {
+      class: `plan-option${selected ? ' selected' : ''}`,
+      dataset: { plan: plan.id },
+      attrs: { role: 'button', tabindex: '0', 'aria-pressed': selected ? 'true' : 'false' },
+      on: {
+        click: onSelect,
+        keydown: (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            onSelect()
+          }
+        },
       },
     },
-  })
-  card.append(
     h(
       'div',
-      { class: 'plan-card-head' },
-      h('b', { text: plan.name }),
+      { class: 'plan-option-head' },
       h(
         'span',
-        { class: 'badge-row' },
-        selected ? badge('当前选择', 'success') : null,
-        badge(plan.id, 'neutral')
-      )
-    ),
-    h(
-      'div',
-      { class: 'kv-grid' },
-      h('div', {}, h('span', { text: isSavings ? '年利率' : '基础费率' }), h('span', { text: String(plan.rate) })),
-      h('div', {}, h('span', { text: '等待期' }), h('span', { text: `${plan.waitDays} 天` })),
-      h('div', {}, h('span', { text: '免赔额' }), h('span', { text: `¥ ${money(plan.deductible)}` })),
-      h(
-        'div',
-        {},
-        h('span', { text: '投保金额' }),
-        h('span', { text: `${money(plan.amountMin, 0)}–${money(plan.amountMax, 0)}` })
+        { class: 'plan-option-title' },
+        h('span', { class: 'plan-radio', attrs: { 'aria-hidden': 'true' } }),
+        h('b', { text: plan.name })
       ),
-      h('div', {}, h('span', { text: '金额步长' }), h('span', { text: `${money(plan.amountStep, 0)} 元` })),
-      h('div', {}, h('span', { text: '投保年龄' }), h('span', { text: `${plan.ageMin}–${plan.ageMax} 岁` })),
-      h(
-        'div',
-        {},
-        h('span', { text: '职业等级' }),
-        h('span', { text: `≤ ${plan.occupationMax} 类` })
-      ),
-      h(
-        'div',
-        {},
-        h('span', { text: '高危上限' }),
-        h(
-          'span',
-          {
-            text:
-              plan.highRiskOccupation != null
-                ? `${plan.highRiskOccupation} 类及以上 ${money(plan.highRiskAmountCap, 0)} 元`
-                : '无',
-          }
-        )
-      )
+      selected ? badge('当前选择', 'success') : null
     ),
-    h(
-      'div',
-      { class: 'field-hint' },
-      `期间组合：${plan.periodOptions
-        .map((option) => `保 ${option.coveragePeriod} 年 / 缴 ${option.paymentPeriod} 年`)
-        .join('、')}`
-    ),
+    h('div', { class: 'plan-facts', text: factsText }),
     h(
       'ul',
-      { class: 'coverage-list' },
+      { class: 'rows' },
       ...plan.coverages.map((coverage) =>
         h(
           'li',
           {},
           h('span', { text: coverage.name }),
-          h('span', { text: `${percent(coverage.benefitRatio, 0)} · ${coverage.description}` })
+          h('span', { text: percent(coverage.benefitRatio, 0) })
         )
       )
     )
   )
-  return card
+  return option
 }
 
 export function mount(root, app) {
-  const state = ensureState(app)
+  let state = ensureState(app)
   let disposed = false
   let products = []
   let product = null
@@ -230,18 +209,112 @@ export function mount(root, app) {
   let loading = false
   let revision = 0
   let submitting = false
+  let assistantHandle = null
 
-  const productSwitch = h('div', { class: 'product-switch panel', id: 'q-products' })
-  const hero = h('div', { class: 'panel hero', id: 'q-hero' })
-  const compare = h('div', { class: 'plan-grid', id: 'q-compare' })
-  const fields = h('div', { class: 'form-grid', id: 'q-fields' })
+  // --- Root split layout: Left main card + Right persistent XiaoBao -------
+  const productPills = h('div', { class: 'product-pills', id: 'q-products' })
+  const hero = h('div', { class: 'card-hero', id: 'q-hero' })
+
+  const stepper = h('div', {
+    class: 'card-stepper',
+    id: 'q-stepper',
+    attrs: { role: 'navigation', 'aria-label': '投保步骤' },
+  })
+  const stepButtons = STEP_LABELS.map((info) => {
+    const btn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'step-tab',
+        dataset: { stepBtn: String(info.num) },
+        on: { click: () => setStep(info.num) },
+      },
+      h('span', { class: 'step-dot', text: String(info.num) }),
+      h('span', { text: info.label })
+    )
+    stepper.append(btn)
+    return btn
+  })
+
+  // --- Step 1: Select plan ------------------------------------------------
+  const compare = h('div', { class: 'plan-list', id: 'q-compare' })
+  const step1Info = h('div', { class: 'card-step-footer-info' })
+  const next1Btn = h('button', {
+    type: 'button',
+    class: 'primary',
+    id: 'q-next-1',
+    text: '下一步：试算保费 →',
+    on: { click: () => setStep(2) },
+  })
+  const step1Pane = h(
+    'div',
+    { class: 'step-pane', id: 'q-step-1' },
+    compare,
+    h('div', { class: 'card-step-footer' }, step1Info, next1Btn)
+  )
+
+  // --- Step 2: Calculate premium (high-freq visible, rest collapsible) ----
+  const primaryFields = h('div', { class: 'form-grid', id: 'q-fields' })
+  const moreFields = h('div', { class: 'form-grid-3 inline-more-body', id: 'q-more-fields' })
+  const moreSummary = h('span', { id: 'q-more-summary', text: '更多试算因子' })
+  const moreDetails = h(
+    'details',
+    { class: 'inline-more', id: 'q-more-factors' },
+    h('summary', {}, moreSummary),
+    moreFields
+  )
   const errorBox = h('div', { class: 'error-box', id: 'q-error', hidden: true })
+  const step2Pane = h(
+    'form',
+    { class: 'step-pane', id: 'q-step-2', novalidate: true },
+    primaryFields,
+    moreDetails,
+    errorBox
+  )
+  step2Pane.addEventListener('submit', (event) => {
+    event.preventDefault()
+    if (!loading && quoteResult) setStep(3)
+  })
+
+  // --- Step 3: Underwriting & Confirm -------------------------------------
   const underwritingSlot = h('div', { id: 'q-underwriting-slot' })
-  const priceLabel = h('div', { class: 'price-label', id: 'q-price-label', text: '预计年交保费' })
+  const confirmBox = h('div', { id: 'q-confirm-box' })
+  const step3Pane = h(
+    'div',
+    { class: 'step-pane', id: 'q-step-3' },
+    underwritingSlot,
+    confirmBox
+  )
+
+  // --- Shared V1-style bottom price bar + collapsible breakdown -----------
+  const priceLabel = h('span', { class: 'price-label', id: 'q-price-label', text: '预计年交保费' })
   const premiumValue = h('span', { id: 'q-premium', text: '…' })
   const maturityValue = h('strong', { id: 'q-maturity', text: '—' })
+  const maturityWrap = h('span', { id: 'q-maturity-wrap', hidden: true }, '满期给付 ¥ ', maturityValue)
   const factorValue = h('strong', { id: 'q-total-factor', text: '—' })
-  const summaryLines = h('div', { class: 'summary-lines', id: 'q-summary-lines' })
+
+  const prev2Btn = h('button', {
+    type: 'button',
+    class: 'ghost',
+    id: 'q-prev-2',
+    text: '← 上一步',
+    on: { click: () => setStep(1) },
+  })
+  const next2Btn = h('button', {
+    type: 'button',
+    class: 'primary',
+    id: 'q-next-2',
+    disabled: true,
+    text: '下一步：核保与投保 →',
+    on: { click: () => setStep(3) },
+  })
+  const prev3Btn = h('button', {
+    type: 'button',
+    class: 'ghost',
+    id: 'q-prev-3',
+    text: '← 修改参数',
+    on: { click: () => setStep(2) },
+  })
   const submitBtn = h('button', {
     type: 'button',
     class: 'primary',
@@ -249,98 +322,92 @@ export function mount(root, app) {
     disabled: true,
     text: '提交投保单',
   })
+
+  const step2Actions = h('div', { class: 'price-actions', id: 'q-actions-2' }, prev2Btn, next2Btn)
+  const step3Actions = h('div', { class: 'price-actions', id: 'q-actions-3' }, prev3Btn, submitBtn)
+
   const steps = h('div', { class: 'steps-wrap', id: 'q-steps' })
-  const resultPanel = h('div', { class: 'panel result-panel', id: 'q-result' })
-
-  const formPanel = h(
-    'form',
-    { class: 'panel', id: 'q-form', novalidate: true },
-    h(
-      'div',
-      { class: 'section-head' },
-      h(
-        'div',
-        {},
-        h('h2', { class: 'section-title', text: '试算因子' }),
-        h('p', {
-          class: 'section-sub',
-          text: '填写投保年龄、性别、职业等级、社保状态、保障/缴费期间与保额，实时查看四步试算拆解。',
-        })
-      )
-    ),
-    fields,
-    errorBox
+  const resultPanel = h('div', { class: 'result-panel', id: 'q-result' })
+  const breakdownDetails = h(
+    'details',
+    { class: 'calc-details', id: 'q-breakdown-details' },
+    h('summary', { text: '查看试算过程' }),
+    h('div', { class: 'calc-details-body' }, steps, resultPanel)
   )
 
-  const summaryPanel = h(
+  const priceFooter = h(
     'div',
-    { class: 'panel quote-summary', id: 'q-summary' },
-    underwritingSlot,
-    h('div', { class: 'price-block' }, priceLabel, h('div', { class: 'price-value' }, premiumValue, h('small', { text: '元 / 年' }))),
+    { class: 'card-price-footer', id: 'q-price-footer' },
     h(
       'div',
-      { class: 'summary-metrics' },
-      h('div', { class: 'metric-tile' }, h('span', { text: '满期给付' }), maturityValue),
-      h('div', { class: 'metric-tile' }, h('span', { text: '总因子' }), factorValue)
-    ),
-    summaryLines,
-    submitBtn,
-    h('div', {
-      class: 'field-hint',
-      text: '提交投保单时固化锁价快照，并自动携带幂等请求号防止重复下单。',
-    })
-  )
-
-  const stepsPanel = h(
-    'div',
-    { class: 'panel' },
-    h(
-      'div',
-      { class: 'section-head' },
+      { class: 'card-price-bar' },
       h(
         'div',
-        {},
-        h('h2', { class: 'section-title', text: '四步试算拆解' }),
-        h('p', { class: 'section-sub', text: '策略路由 → 参数预处理 → 系数预处理 → 保费 / 给付计算' })
-      )
-    ),
-    steps
-  )
-
-  mountDom(
-    root,
-    productSwitch,
-    h(
-      'div',
-      { class: 'quote-grid' },
-      h(
-        'div',
-        { class: 'quote-main' },
-        hero,
-        h(
-          'div',
-          { class: 'panel' },
-          h(
-            'div',
-            { class: 'section-head' },
-            h(
-              'div',
-              {},
-              h('h2', { class: 'section-title', text: '多方案对比' }),
-              h('p', {
-                class: 'section-sub',
-                text: '点击保障方案切换档位；费率、等待期、免赔额、责任与因子表均来自服务端目录。',
-              })
-            )
-          ),
-          compare
-        ),
-        formPanel
+        { class: 'price-display' },
+        priceLabel,
+        h('div', { class: 'price-value' }, h('small', { text: '¥' }), premiumValue),
+        h('div', { class: 'price-meta' }, maturityWrap, h('span', {}, '系数 ', factorValue))
       ),
-      h('aside', { class: 'quote-side' }, summaryPanel, stepsPanel)
+      step2Actions,
+      step3Actions
     ),
-    resultPanel
+    breakdownDetails
   )
+
+  const mainCard = h(
+    'div',
+    { class: 'main-card' },
+    hero,
+    stepper,
+    h('div', { class: 'card-body' }, step1Pane, step2Pane, step3Pane, priceFooter)
+  )
+
+  const aside = h('aside', { class: 'workbench-aside', id: 'q-aside' })
+  const split = h(
+    'div',
+    { class: 'workbench-split', id: 'q-split' },
+    h('div', { class: 'workbench-main' }, productPills, mainCard),
+    aside
+  )
+
+  mountDom(root, split)
+
+  // Mount persistent XiaoBao assistant on the right column.
+  const initialExpanded = Boolean(app.expandAdvisorOnLoad)
+  app.expandAdvisorOnLoad = false
+  assistantHandle = mountAssistant(aside, app, {
+    initialExpanded,
+    onToggleExpand: (isExpanded) => {
+      split.classList.toggle('assistant-expanded', isExpanded)
+    },
+  })
+
+  // --- Step control -------------------------------------------------------
+
+  function setStep(nextStep) {
+    const target = [1, 2, 3].includes(Number(nextStep)) ? Number(nextStep) : 1
+    state.step = target
+    app.persistSession()
+    syncStepVisibility()
+    if (target === 3) renderConfirmBox()
+  }
+
+  function syncStepVisibility() {
+    const current = state.step
+    stepButtons.forEach((btn, idx) => {
+      const num = idx + 1
+      btn.classList.toggle('active', num === current)
+      btn.classList.toggle('done', num < current)
+      if (num === current) btn.setAttribute('aria-current', 'step')
+      else btn.removeAttribute('aria-current')
+    })
+    step1Pane.hidden = current !== 1
+    step2Pane.hidden = current !== 2
+    step3Pane.hidden = current !== 3
+    priceFooter.hidden = current === 1
+    step2Actions.hidden = current !== 2
+    step3Actions.hidden = current !== 3
+  }
 
   // --- Data loading -------------------------------------------------------
 
@@ -353,8 +420,8 @@ export function mount(root, app) {
         state.productId = products[0].id
         state.planId = null
       }
-      renderProductSwitch()
-      await loadProduct(state.productId, { resetForm: false, initial: true })
+      renderProductPills()
+      await loadProduct(state.productId, { resetForm: false })
     } catch (err) {
       showFatal(err)
     } finally {
@@ -364,7 +431,6 @@ export function mount(root, app) {
 
   async function loadProduct(productId, options = {}) {
     if (disposed) return
-    const previousPlanId = state.planId
     state.productId = productId
     product = await app.client.getProduct(productId)
     plans = product.plans || []
@@ -378,17 +444,17 @@ export function mount(root, app) {
     state.planId = selectedPlan.id
     if (options.resetForm || !state.form) {
       applyDefaults(state, selectedPlan)
-    } else if (!previousPlanId || !plans.some((plan) => plan.id === previousPlanId)) {
-      sanitizeForm(state, selectedPlan)
     } else {
       sanitizeForm(state, selectedPlan)
     }
     app.persistSession()
-    renderProductSwitch()
+    renderProductPills()
     renderHero()
     renderPlans()
+    renderStep1Footer()
     renderForm()
     renderUnderwritingBanner()
+    syncStepVisibility()
     await refreshQuote()
   }
 
@@ -412,29 +478,25 @@ export function mount(root, app) {
     sanitizeForm(state, selectedPlan)
     app.persistSession()
     renderPlans()
+    renderStep1Footer()
     renderForm()
     await refreshQuote()
   }
 
   // --- Rendering ----------------------------------------------------------
 
-  function renderProductSwitch() {
-    clear(productSwitch)
+  function renderProductPills() {
+    clear(productPills)
     for (const item of products) {
-      const meta = KIND_META[item.kind]
-      const button = h(
-        'button',
-        {
-          type: 'button',
-          class: `product-tab${item.id === state.productId ? ' selected' : ''}`,
-          dataset: { product: item.id },
-          attrs: { 'aria-pressed': item.id === state.productId ? 'true' : 'false' },
-          on: { click: () => selectProduct(item.id) },
-        },
-        h('small', { text: `${meta ? meta.label : item.kind} · ${item.kind}` }),
-        h('b', { text: item.name })
-      )
-      productSwitch.append(button)
+      const btn = h('button', {
+        type: 'button',
+        class: `product-pill${item.id === state.productId ? ' selected' : ''}`,
+        dataset: { product: item.id },
+        attrs: { 'aria-pressed': item.id === state.productId ? 'true' : 'false' },
+        text: PRODUCT_PILL_LABELS[item.id] || item.name,
+        on: { click: () => selectProduct(item.id) },
+      })
+      productPills.append(btn)
     }
   }
 
@@ -442,25 +504,16 @@ export function mount(root, app) {
     if (!product) return
     const meta = KIND_META[product.kind] || {}
     clear(hero)
-    const img = h('img', { src: './bay.svg', alt: '' })
-    const content = h(
-      'div',
-      { class: 'hero-content' },
+    hero.append(
+      h('img', { src: PRODUCT_ART[product.id] || './bay.svg', alt: '' }),
       h(
         'div',
-        { class: 'badge-row' },
-        badge(meta.label || product.kind, 'info'),
-        badge(product.category || meta.category || '', 'neutral'),
-        badge(`核保规则包 ${product.underwritingPack || product.id}`, 'neutral')
-      ),
-      h('h1', { text: product.name }),
-      h('p', { text: meta.intro || '原创虚构演示保险产品。' }),
-      h('p', {
-        class: 'field-hint',
-        text: `产品标识 ${product.id} · 当前提供 ${plans.length} 个启用保障方案`,
-      })
+        { class: 'card-hero-copy' },
+        h('span', { class: 'card-hero-eyebrow', text: meta.label || '保障计划' }),
+        h('h1', { text: product.name }),
+        h('p', { text: meta.intro || '根据年龄、期间与保额灵活定制保障。' })
+      )
     )
-    hero.append(img, content)
   }
 
   function renderPlans() {
@@ -468,20 +521,35 @@ export function mount(root, app) {
     const isSavings = product?.category === 'SAVINGS'
     for (const plan of plans) {
       compare.append(
-        renderPlanCard(plan, isSavings, plan.id === state.planId, () => selectPlan(plan.id))
+        renderPlanOption(plan, isSavings, plan.id === state.planId, () => selectPlan(plan.id))
       )
     }
   }
 
+  function renderStep1Footer() {
+    clear(step1Info)
+    if (!product || !selectedPlan) return
+    step1Info.append(
+      document.createTextNode('已选：'),
+      h('b', { text: `${product.name} · ${selectedPlan.name}` })
+    )
+  }
+
+  function updateMoreSummary() {
+    const f = state.form
+    const g = f.gender === 'FEMALE' ? '女' : '男'
+    const s = f.socialInsurance ? '有社保' : '无社保'
+    moreSummary.textContent = `更多试算因子（${g} · ${f.occupationClass} 类职业 · ${s}）`
+  }
+
   function coverageOptionsFor(plan, coveragePeriod) {
-    const options = [
+    return [
       ...new Set(
         plan.periodOptions
           .filter((option) => option.coveragePeriod === Number(coveragePeriod))
           .map((option) => option.paymentPeriod)
       ),
     ].sort((a, b) => a - b)
-    return options
   }
 
   function coverageValues(plan) {
@@ -492,17 +560,16 @@ export function mount(root, app) {
 
   function renderForm() {
     if (!selectedPlan || !product) return
-    clear(fields)
+    clear(primaryFields)
+    clear(moreFields)
     const plan = selectedPlan
     const form = state.form
     const isSavings = product.category === 'SAVINGS'
-    const amountLabel = isSavings ? '年缴金额（元）' : '保障额度（元）'
-    const amountHintParts = [
-      `范围 ${money(plan.amountMin, 0)}–${money(plan.amountMax, 0)} 元，步长 ${money(plan.amountStep, 0)} 元`,
-    ]
+    const amountLabel = isSavings ? '年缴金额' : '保障额度'
+    const amountHintParts = [`${money(plan.amountMin, 0)}–${money(plan.amountMax, 0)} 元`]
     if (plan.highRiskOccupation != null) {
       amountHintParts.push(
-        `${plan.highRiskOccupation} 类及以上职业保额上限 ${money(plan.highRiskAmountCap, 0)} 元`
+        `${plan.highRiskOccupation} 类及以上上限 ${money(plan.highRiskAmountCap, 0)} 元`
       )
     }
 
@@ -518,37 +585,19 @@ export function mount(root, app) {
       refreshQuote()
     })
 
-    const genderSelect = h('select', { id: 'q-gender' })
-    genderSelect.append(
-      h('option', { value: 'MALE', text: '男（MALE）' }),
-      h('option', { value: 'FEMALE', text: '女（FEMALE）' })
-    )
-    genderSelect.value = form.gender
-    genderSelect.addEventListener('change', () => {
-      form.gender = genderSelect.value
-      app.persistSession()
-      refreshQuote()
+    const amountInput = h('input', {
+      id: 'q-amount',
+      type: 'number',
+      attrs: {
+        min: plan.amountMin,
+        max: plan.amountMax,
+        step: plan.amountStep,
+        inputmode: 'numeric',
+      },
     })
-
-    const occSelect = h('select', { id: 'q-occupation' })
-    for (const value of [1, 2, 3, 4]) {
-      occSelect.append(h('option', { value: String(value), text: `${value} 类职业` }))
-    }
-    occSelect.value = String(form.occupationClass)
-    occSelect.addEventListener('change', () => {
-      form.occupationClass = Number(occSelect.value)
-      app.persistSession()
-      refreshQuote()
-    })
-
-    const socialSelect = h('select', { id: 'q-social' })
-    socialSelect.append(
-      h('option', { value: 'true', text: '有社保' }),
-      h('option', { value: 'false', text: '无社保' })
-    )
-    socialSelect.value = String(Boolean(form.socialInsurance))
-    socialSelect.addEventListener('change', () => {
-      form.socialInsurance = socialSelect.value === 'true'
+    amountInput.value = form.amount
+    amountInput.addEventListener('input', () => {
+      form.amount = amountInput.value === '' ? '' : Number(amountInput.value)
       app.persistSession()
       refreshQuote()
     })
@@ -584,127 +633,189 @@ export function mount(root, app) {
       refreshQuote()
     })
 
-    const amountInput = h('input', {
-      id: 'q-amount',
-      type: 'number',
-      attrs: {
-        min: plan.amountMin,
-        max: plan.amountMax,
-        step: plan.amountStep,
-        inputmode: 'numeric',
-      },
-    })
-    amountInput.value = form.amount
-    amountInput.addEventListener('input', () => {
-      form.amount = amountInput.value === '' ? '' : Number(amountInput.value)
-      app.persistSession()
-      refreshQuote()
-    })
-
-    fields.append(
+    primaryFields.append(
       h(
         'label',
         { class: 'field-block' },
-        h('span', { class: 'field-label', text: '投保年龄（周岁）' }),
-        ageInput,
-        h('span', {
-          class: 'field-hint',
-          text: `本方案允许 ${plan.ageMin}–${plan.ageMax} 岁`,
-        })
+        h('span', { class: 'field-label', text: '投保年龄' }),
+        h('div', { class: 'input-with-unit' }, ageInput, h('span', { class: 'input-unit', text: '岁' })),
+        h('span', { class: 'field-hint', text: `支持 ${plan.ageMin}–${plan.ageMax} 岁` })
       ),
       h(
         'label',
         { class: 'field-block' },
+        h('span', { class: 'field-label', text: amountLabel }),
+        h('div', { class: 'input-with-unit' }, amountInput, h('span', { class: 'input-unit', text: '元' })),
+        h('span', { class: 'field-hint', text: amountHintParts.join(' · ') })
+      ),
+      h(
+        'label',
+        { class: 'field-block' },
+        h('span', { class: 'field-label', text: '保障期间' }),
+        coverageSelect
+      ),
+      h(
+        'label',
+        { class: 'field-block' },
+        h('span', { class: 'field-label', text: '缴费期间' }),
+        paymentSelect
+      )
+    )
+
+    // Secondary factors inside quiet inline disclosure
+    const genderSelect = h('select', { id: 'q-gender' })
+    genderSelect.append(
+      h('option', { value: 'MALE', text: '男' }),
+      h('option', { value: 'FEMALE', text: '女' })
+    )
+    genderSelect.value = form.gender
+    genderSelect.addEventListener('change', () => {
+      form.gender = genderSelect.value
+      updateMoreSummary()
+      app.persistSession()
+      refreshQuote()
+    })
+
+    const occSelect = h('select', { id: 'q-occupation' })
+    for (const value of [1, 2, 3, 4]) {
+      occSelect.append(h('option', { value: String(value), text: `${value} 类职业` }))
+    }
+    occSelect.value = String(form.occupationClass)
+    occSelect.addEventListener('change', () => {
+      form.occupationClass = Number(occSelect.value)
+      updateMoreSummary()
+      app.persistSession()
+      refreshQuote()
+    })
+
+    const socialSelect = h('select', { id: 'q-social' })
+    socialSelect.append(
+      h('option', { value: 'true', text: '有社保' }),
+      h('option', { value: 'false', text: '无社保' })
+    )
+    socialSelect.value = String(Boolean(form.socialInsurance))
+    socialSelect.addEventListener('change', () => {
+      form.socialInsurance = socialSelect.value === 'true'
+      updateMoreSummary()
+      app.persistSession()
+      refreshQuote()
+    })
+
+    moreFields.append(
+      h(
+        'label',
+        { class: 'field-block' },
         h('span', { class: 'field-label', text: '性别' }),
-        genderSelect,
-        h('span', { class: 'field-hint', text: '因子维度 GENDER' })
+        genderSelect
       ),
       h(
         'label',
         { class: 'field-block' },
         h('span', { class: 'field-label', text: '职业等级' }),
         occSelect,
-        h('span', {
-          class: 'field-hint',
-          text: `本方案职业等级上限 ${plan.occupationMax} 类${plan.highRiskOccupation != null ? `，${plan.highRiskOccupation} 类及以上受保额上限约束` : ''}`,
-        })
+        h('span', { class: 'field-hint', text: `最高支持 ${plan.occupationMax} 类` })
       ),
       h(
         'label',
         { class: 'field-block' },
         h('span', { class: 'field-label', text: '社保状态' }),
-        socialSelect,
-        h('span', { class: 'field-hint', text: '因子维度 SOCIAL_INSURANCE' })
-      ),
-      h(
-        'label',
-        { class: 'field-block' },
-        h('span', { class: 'field-label', text: '保障期间（年）' }),
-        coverageSelect,
-        h('span', { class: 'field-hint', text: '因子维度 COVERAGE_PERIOD' })
-      ),
-      h(
-        'label',
-        { class: 'field-block' },
-        h('span', { class: 'field-label', text: '缴费期间（年）' }),
-        paymentSelect,
-        h('span', { class: 'field-hint', text: '因子维度 PAYMENT_PERIOD' })
-      ),
-      h(
-        'label',
-        { class: 'field-block', attrs: { style: 'grid-column: 1 / -1' } },
-        h('span', { class: 'field-label', text: amountLabel }),
-        amountInput,
-        h('span', { class: 'field-hint', text: amountHintParts.join('；') })
+        socialSelect
       )
     )
+    updateMoreSummary()
   }
 
   function renderUnderwritingBanner() {
     clear(underwritingSlot)
     const underwriting = state.underwriting
-    if (!underwriting) return
+    if (!underwriting) {
+      underwritingSlot.append(
+        h(
+          'div',
+          { class: 'underwriting-prompt' },
+          h('p', { text: '不确定健康状况能否承保？可在右侧小保完成核保后一键带入。' }),
+          h('button', {
+            type: 'button',
+            class: 'ghost',
+            id: 'q-go-underwrite',
+            text: '在右侧小保核保 →',
+            on: { click: () => app.startUnderwriting(product?.name || '') },
+          })
+        )
+      )
+      return
+    }
     const decision = underwriting.decision || 'APPROVED'
     const meta = decisionMeta(decision)
-    const toneClass =
-      meta.tone === 'danger' ? ' danger' : meta.tone === 'warning' ? ' warn' : ''
-    const banner = h(
-      'div',
-      { class: `underwriting-banner${toneClass}`, id: 'q-underwriting' },
+    underwritingSlot.append(
       h(
         'div',
-        { class: 'underwriting-banner-head' },
+        { class: `underwriting-banner${meta.bannerClass}`, id: 'q-underwriting' },
         h(
-          'b',
-          { text: `已带入核保结论 · ${underwriting.decisionLabel || meta.label || decision}` }
-        ),
-        h('button', {
-          type: 'button',
-          class: 'ghost',
-          id: 'q-clear-underwriting',
-          text: '清除',
-          on: {
-            click: () => {
-              state.underwriting = null
-              app.persistSession()
-              renderUnderwritingBanner()
+          'div',
+          { class: 'underwriting-banner-head' },
+          h(
+            'div',
+            { class: 'badge-row' },
+            badge(underwriting.decisionLabel || meta.label || decision, meta.tone),
+            h('b', { text: '已带入核保结论' })
+          ),
+          h('button', {
+            type: 'button',
+            class: 'topbar-btn',
+            id: 'q-clear-underwriting',
+            text: '清除',
+            on: {
+              click: () => {
+                state.underwriting = null
+                app.persistSession()
+                renderUnderwritingBanner()
+              },
             },
-          },
+          })
+        ),
+        h('div', { class: 'mono', text: underwriting.underwritingId }),
+        underwriting.summary ? h('div', { text: underwriting.summary }) : null,
+        h('div', {
+          class: 'field-hint',
+          text:
+            decision === 'MANUAL_REVIEW'
+              ? '提交后将进入人工复核，审核通过后开放支付。'
+              : decision === 'DECLINED'
+                ? '当前核保未通过，暂不可提交投保。'
+                : '提交时将自动核验核保结论与投保信息一致性。',
         })
-      ),
-      h('div', { class: 'mono', text: underwriting.underwritingId }),
-      underwriting.summary ? h('div', { text: underwriting.summary }) : null,
-      h('div', {
-        class: 'field-hint',
-        text:
-          decision === 'MANUAL_REVIEW'
-            ? '提交后将进入 UNDERWRITING_REVIEW，需运营人工审核通过后才能支付。'
-            : decision === 'DECLINED'
-              ? '拒保结论提交时会被 HTTP 422 拦截，不会创建投保单。'
-              : '提交投保单时会自动校验产品、年龄、职业等级与有效期一致性。',
-      })
+      )
     )
-    underwritingSlot.append(banner)
+  }
+
+  function renderConfirmBox() {
+    clear(confirmBox)
+    if (!product || !selectedPlan) return
+    const form = state.form
+    const isSavings = product.category === 'SAVINGS'
+    const pairs = [
+      ['产品', product.name],
+      ['保障方案', selectedPlan.name],
+      [
+        '被保人',
+        `${form.age} 岁 · ${form.gender === 'FEMALE' ? '女' : '男'} · ${form.occupationClass} 类 · ${
+          form.socialInsurance ? '有社保' : '无社保'
+        }`,
+      ],
+      ['保障 / 缴费', `保 ${form.coveragePeriod} 年 / 缴 ${form.paymentPeriod} 年`],
+      [isSavings ? '年缴金额' : '保障额度', `¥ ${money(form.amount, 0)}`],
+      ['等待期 / 免赔额', `${selectedPlan.waitDays} 天 / ¥ ${money(selectedPlan.deductible, 0)}`],
+    ]
+    confirmBox.append(
+      h(
+        'dl',
+        { class: 'rows' },
+        ...pairs.map(([label, value]) =>
+          h('div', {}, h('dt', { text: label }), h('dd', { text: value }))
+        )
+      )
+    )
   }
 
   function buildRequest() {
@@ -727,7 +838,7 @@ export function mount(root, app) {
     const current = ++revision
     quoteError = ''
     loading = true
-    updateSummary() // shows loading/disabled while the request is in flight
+    updateSummary()
     try {
       const result = await app.client.quote(buildRequest())
       if (disposed || current !== revision) return
@@ -747,12 +858,11 @@ export function mount(root, app) {
 
   function renderQuote() {
     updateSummary()
-    if (errorBox) {
-      errorBox.textContent = quoteError
-      errorBox.hidden = !quoteError
-    }
+    errorBox.textContent = quoteError
+    errorBox.hidden = !quoteError
     renderSteps()
     renderResult()
+    renderConfirmBox()
   }
 
   function updateSummary() {
@@ -762,42 +872,20 @@ export function mount(root, app) {
     if (!quoteResult) {
       premiumValue.textContent = loading ? '…' : '—'
       maturityValue.textContent = '—'
+      maturityWrap.hidden = true
       factorValue.textContent = '—'
+      next2Btn.disabled = true
       submitBtn.disabled = true
-      clear(summaryLines)
-      summaryLines.append(
-        h('div', {}, h('span', { text: '当前方案：' }), h('b', { text: planSummaryText(selectedPlan) }))
-      )
       return
     }
     premiumValue.textContent = money(quoteResult.premium)
-    maturityValue.textContent = isSavings && quoteResult.maturity != null ? `¥ ${money(quoteResult.maturity)}` : '—'
+    const showMaturity = isSavings && quoteResult.maturity != null
+    maturityWrap.hidden = !showMaturity
+    maturityValue.textContent = showMaturity ? money(quoteResult.maturity) : '—'
     factorValue.textContent = factorDisplay(quoteResult.totalFactor)
+    next2Btn.disabled = loading || !quoteResult
     submitBtn.disabled = loading || !quoteResult || submitting
     submitBtn.textContent = submitting ? '提交中…' : '提交投保单'
-    clear(summaryLines)
-    summaryLines.append(
-      h('div', {}, h('span', { text: '保障方案：' }), h('b', { text: `${quoteResult.planName}（${quoteResult.planId}）` })),
-      h(
-        'div',
-        {},
-        h('span', { text: '投保参数：' }),
-        h(
-          'b',
-          {
-            text: `${quoteResult.params.age} 岁 · ${quoteResult.params.gender === 'FEMALE' ? '女' : '男'} · ${quoteResult.params.occupationClass} 类 · ${
-              quoteResult.params.socialInsurance ? '有社保' : '无社保'
-            } · 保 ${quoteResult.params.coveragePeriod} 年 / 缴 ${quoteResult.params.paymentPeriod} 年 · ${money(quoteResult.params.amount, 0)} 元`,
-          }
-        )
-      ),
-      h(
-        'div',
-        {},
-        h('span', { text: '责任摘要：' }),
-        h('b', { text: quoteResult.coverages.map((coverage) => coverage.name).join('、') })
-      )
-    )
   }
 
   function renderSteps() {
@@ -806,7 +894,7 @@ export function mount(root, app) {
       steps.append(
         h('div', {
           class: 'info-box',
-          text: quoteError ? '试算参数校验未通过，请修正后重试。' : '计算中…',
+          text: quoteError ? '请先修正参数后查看试算过程。' : '计算中…',
         })
       )
       return
@@ -819,87 +907,70 @@ export function mount(root, app) {
         ? 'SavingsPricingStrategy'
         : 'ProtectionPricingStrategy'
     const checks = [
-      `方案 ${plan.id}（${plan.name}）启用状态合法`,
-      `年龄 ${params.age} 岁在 ${plan.ageMin}–${plan.ageMax} 岁范围内`,
-      `金额 ${money(params.amount, 0)} 元在 ${money(plan.amountMin, 0)}–${money(plan.amountMax, 0)} 元范围内，且为 ${money(plan.amountStep, 0)} 元整数倍`,
-      `职业等级 ${params.occupationClass} 类不超过方案上限 ${plan.occupationMax} 类${
-        plan.highRiskOccupation != null
-          ? `；${plan.highRiskOccupation} 类及以上保额上限 ${money(plan.highRiskAmountCap, 0)} 元校验通过`
-          : ''
-      }`,
-      `社保状态：${params.socialInsurance ? '有社保' : '无社保'}；性别：${params.gender}`,
-      `保障期间 ${params.coveragePeriod} 年 / 缴费期间 ${params.paymentPeriod} 年为合法期间组合`,
+      `方案 ${plan.name}（${plan.id}）在售`,
+      `年龄 ${params.age} 岁（范围 ${plan.ageMin}–${plan.ageMax} 岁）`,
+      `金额 ${money(params.amount, 0)} 元（步长 ${money(plan.amountStep, 0)} 元）`,
+      `职业 ${params.occupationClass} 类（上限 ${plan.occupationMax} 类）`,
+      `保障 ${params.coveragePeriod} 年 / 缴费 ${params.paymentPeriod} 年`,
     ]
 
-    const step1 = h(
-      'div',
-      { class: 'step-card', dataset: { step: 'strategy' } },
-      h('div', { class: 'step-title' }, h('span', { class: 'step-index', text: '1' }), '策略路由'),
+    steps.append(
       h(
         'div',
-        { class: 'badge-row' },
-        badge(strategyName, 'success'),
-        badge(quoteResult.strategy, 'info'),
-        badge(meta.label || quoteResult.kind, 'neutral'),
-        badge(quoteResult.kind, 'neutral')
+        { class: 'step-card', dataset: { step: 'strategy' } },
+        h('div', { class: 'step-title' }, h('span', { class: 'step-index', text: '1' }), '策略路由'),
+        h(
+          'div',
+          { class: 'badge-row' },
+          badge(strategyName, 'success'),
+          badge(quoteResult.strategy, 'info'),
+          badge(meta.label || quoteResult.kind, 'neutral')
+        )
       ),
-      h('p', {
-        class: 'field-hint',
-        text:
-          quoteResult.strategy === 'SAVINGS'
-            ? '理财储蓄类处理器：按保单年度循环计算交费、复利累计现金价值与满期给付。'
-            : '保障类处理器：年交保费 = 保额 × 方案基础费率 × 累乘总因子。',
-      })
-    )
-
-    const step2 = h(
-      'div',
-      { class: 'step-card', dataset: { step: 'params' } },
-      h('div', { class: 'step-title' }, h('span', { class: 'step-index', text: '2' }), '参数预处理'),
       h(
-        'ul',
-        { class: 'check-list' },
-        ...checks.map((item) =>
-          h('li', {}, h('span', { class: 'tick', text: '✓' }), h('span', { text: item }))
+        'div',
+        { class: 'step-card', dataset: { step: 'params' } },
+        h('div', { class: 'step-title' }, h('span', { class: 'step-index', text: '2' }), '参数校验'),
+        h(
+          'ul',
+          { class: 'check-list' },
+          ...checks.map((item) =>
+            h('li', {}, h('span', { class: 'tick', text: '✓' }), h('span', { text: item }))
+          )
+        )
+      ),
+      h(
+        'div',
+        { class: 'step-card', dataset: { step: 'factors' } },
+        h('div', { class: 'step-title' }, h('span', { class: 'step-index', text: '3' }), '试算因子明细'),
+        h(
+          'div',
+          { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '试算因子明细表' },
+          h(
+            'table',
+            { class: 'data-table', id: 'q-factors' },
+            h(
+              'thead',
+              {},
+              h('tr', {}, h('th', { text: '因子' }), h('th', { text: '取值' }), h('th', { class: 'num', text: '乘数' }))
+            ),
+            h(
+              'tbody',
+              {},
+              ...quoteResult.factors.map((factor) =>
+                h(
+                  'tr',
+                  {},
+                  h('td', { text: factor.dimensionLabel }),
+                  h('td', { text: factor.displayValue }),
+                  h('td', { class: 'num', text: factorDisplay(factor.multiplier) })
+                )
+              )
+            )
+          )
         )
       )
     )
-
-    const factorRows = quoteResult.factors.map(
-      (factor) =>
-        h(
-          'tr',
-          {},
-          h('td', { text: factor.dimensionLabel }),
-          h('td', { text: factor.displayValue }),
-          h('td', { class: 'num', text: factorDisplay(factor.multiplier) })
-        )
-    )
-    const step3 = h(
-      'div',
-      { class: 'step-card', dataset: { step: 'factors' } },
-      h('div', { class: 'step-title' }, h('span', { class: 'step-index', text: '3' }), '系数预处理'),
-      h(
-        'div',
-        { class: 'table-wrap' },
-        h(
-          'table',
-          { class: 'data-table', id: 'q-factors' },
-          h(
-            'thead',
-            {},
-            h('tr', {}, h('th', { text: '因子维度' }), h('th', { text: '命中取值' }), h('th', { class: 'num', text: '乘数' }))
-          ),
-          h('tbody', {}, ...factorRows)
-        )
-      ),
-      h('p', {
-        class: 'field-hint',
-        text: `六维因子累乘并保留 6 位小数（HALF_UP）→ 总因子 ${factorDisplay(quoteResult.totalFactor)}`,
-      })
-    )
-
-    steps.append(step1, step2, step3)
   }
 
   function renderResult() {
@@ -909,7 +980,7 @@ export function mount(root, app) {
         h('div', {
           class: 'info-box',
           id: 'q-result-placeholder',
-          text: '第 4 步 · 保费 / 给付计算：请先在左侧填写合法参数。',
+          text: '请填写有效的参数后查看公式与保障责任明细。',
         })
       )
       return
@@ -917,87 +988,27 @@ export function mount(root, app) {
     const result = quoteResult
     const isSavings = result.strategy === 'SAVINGS'
     const formula = isSavings
-      ? `年缴保费 = 年缴金额 ${money(result.params.amount, 0)} × 总因子 ${factorDisplay(result.totalFactor)} = ${money(result.premium)} 元；按演示年利率 ${plainNumber(result.rate * 100, 4)}% 逐年复利累积 ${result.params.coveragePeriod} 年 → 满期给付 ${money(result.maturity)} 元。`
-      : `年交保费 = 保额 ${money(result.params.amount, 0)} × 基础费率 ${result.rate} × 总因子 ${factorDisplay(result.totalFactor)} = ${money(result.premium)} 元。`
-
-    const coverageTable = h(
-      'div',
-      { class: 'table-wrap' },
-      h(
-        'table',
-        { class: 'data-table' },
-        h(
-          'thead',
-          {},
-          h(
-            'tr',
-            {},
-            h('th', { text: '保障责任' }),
-            h('th', { class: 'wrap', text: '说明' }),
-            h('th', { class: 'num', text: '给付比例' }),
-            h('th', { class: 'num', text: '分项保额 / 示例给付' }),
-            h('th', { class: 'num', text: '等待期' }),
-            h('th', { class: 'num', text: '免赔额' })
-          )
-        ),
-        h(
-          'tbody',
-          {},
-          ...result.coverages.map((coverage) =>
-            h(
-              'tr',
-              {},
-              h('td', { text: coverage.name }),
-              h('td', { class: 'wrap', text: coverage.description }),
-              h('td', { class: 'num', text: percent(coverage.benefitRatio, 0) }),
-              h('td', { class: 'num', text: `¥ ${money(coverage.benefitAmount)}` }),
-              h('td', { class: 'num', text: `${coverage.waitDays} 天` }),
-              h('td', { class: 'num', text: `¥ ${money(coverage.deductible)}` })
-            )
-          )
-        )
-      )
-    )
+      ? `年缴保费 = ${money(result.params.amount, 0)} × ${factorDisplay(result.totalFactor)} = ¥ ${money(result.premium)}；按年利率 ${plainNumber(result.rate * 100, 4)}% 复利累积 ${result.params.coveragePeriod} 年，满期给付 ¥ ${money(result.maturity)}。`
+      : `年交保费 = ${money(result.params.amount, 0)} × ${result.rate} × ${factorDisplay(result.totalFactor)} = ¥ ${money(result.premium)}。`
 
     const blocks = [
       h(
         'div',
-        { class: 'section-head' },
-        h(
-          'div',
-          {},
-          h('h2', { class: 'section-title', text: '第 4 步 · 保费 / 给付计算' }),
-          h('p', { class: 'section-sub', text: formula })
-        ),
-        h(
-          'div',
-          { class: 'badge-row' },
-          badge(result.planName, 'neutral'),
-          badge(isSavings ? '理财储蓄类' : '保障类', 'info')
-        )
-      )
+        { class: 'result-block' },
+        h('h4', { text: '4. 保费与给付计算' }),
+        h('p', { class: 'field-hint', text: formula })
+      ),
     ]
 
     if (isSavings) {
-      const scheduleRows = result.benefitSchedule.map(
-        (row) =>
-          h(
-            'tr',
-            {},
-            h('td', { text: `第 ${row.year} 年` }),
-            h('td', { class: 'num', text: `¥ ${money(row.premiumPaid)}` }),
-            h('td', { class: 'num', text: `¥ ${money(row.accumulatedValue)}` }),
-            h('td', { class: 'num', text: `¥ ${money(row.maturityBenefit)}` })
-          )
-      )
       blocks.push(
         h(
           'div',
           { class: 'result-block' },
-          h('h4', { text: '年度给付计划（Benefit Schedule）' }),
+          h('h4', { text: '年度给付计划' }),
           h(
             'div',
-            { class: 'table-wrap' },
+            { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '给付计划表' },
             h(
               'table',
               { class: 'data-table', id: 'q-schedule' },
@@ -1007,13 +1018,26 @@ export function mount(root, app) {
                 h(
                   'tr',
                   {},
-                  h('th', { text: '保单年度' }),
+                  h('th', { text: '年度' }),
                   h('th', { class: 'num', text: '当年交费' }),
                   h('th', { class: 'num', text: '累计现金价值' }),
                   h('th', { class: 'num', text: '满期给付' })
                 )
               ),
-              h('tbody', {}, ...scheduleRows)
+              h(
+                'tbody',
+                {},
+                ...result.benefitSchedule.map((row) =>
+                  h(
+                    'tr',
+                    {},
+                    h('td', { text: `第 ${row.year} 年` }),
+                    h('td', { class: 'num', text: `¥ ${money(row.premiumPaid)}` }),
+                    h('td', { class: 'num', text: `¥ ${money(row.accumulatedValue)}` }),
+                    h('td', { class: 'num', text: `¥ ${money(row.maturityBenefit)}` })
+                  )
+                )
+              )
             )
           )
         )
@@ -1024,8 +1048,45 @@ export function mount(root, app) {
       h(
         'div',
         { class: 'result-block' },
-        h('h4', { text: isSavings ? '保障责任与示例给付' : '分项保障责任摘要' }),
-        coverageTable
+        h('h4', { text: '分项保障责任' }),
+        h(
+          'div',
+          { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '保障责任明细表' },
+          h(
+            'table',
+            { class: 'data-table' },
+            h(
+              'thead',
+              {},
+              h(
+                'tr',
+                {},
+                h('th', { text: '保障责任' }),
+                h('th', { class: 'wrap', text: '说明' }),
+                h('th', { class: 'num', text: '给付比例' }),
+                h('th', { class: 'num', text: '分项保额' }),
+                h('th', { class: 'num', text: '等待期' }),
+                h('th', { class: 'num', text: '免赔额' })
+              )
+            ),
+            h(
+              'tbody',
+              {},
+              ...result.coverages.map((coverage) =>
+                h(
+                  'tr',
+                  {},
+                  h('td', { text: coverage.name }),
+                  h('td', { class: 'wrap', text: coverage.description }),
+                  h('td', { class: 'num', text: percent(coverage.benefitRatio, 0) }),
+                  h('td', { class: 'num', text: `¥ ${money(coverage.benefitAmount)}` }),
+                  h('td', { class: 'num', text: `${coverage.waitDays} 天` }),
+                  h('td', { class: 'num', text: `¥ ${money(coverage.deductible)}` })
+                )
+              )
+            )
+          )
+        )
       )
     )
 
@@ -1038,7 +1099,6 @@ export function mount(root, app) {
     errorBox.textContent = quoteError
     errorBox.hidden = false
     updateSummary()
-    submitBtn.disabled = true
   }
 
   // --- Actions ------------------------------------------------------------
@@ -1047,17 +1107,16 @@ export function mount(root, app) {
     if (submitting || !quoteResult) return
     submitting = true
     updateSummary()
-    const body = {
-      ...buildRequest(),
-    }
+    const body = { ...buildRequest() }
     if (state.underwriting?.underwritingId) {
       body.underwritingId = state.underwriting.underwritingId
     }
     try {
       const order = await app.submitOrder(body)
       state.underwriting = null
+      state.step = 1
       app.persistSession()
-      toast(`投保单已提交：${order.title}（${order.state}）`, 'success')
+      toast(`投保单已提交：${order.title}`, 'success')
       await app.navigate('orders', { highlightOrderId: order.id, noEvent: false })
     } catch (err) {
       quoteError = errorText(err)
@@ -1070,12 +1129,25 @@ export function mount(root, app) {
     }
   })
 
+  // Allow right-hand XiaoBao assistant to sync the left card in place.
+  app.quoteSync = async () => {
+    if (disposed) return
+    state = ensureState(app)
+    const targetProduct = state.productId || 'harbor'
+    await loadProduct(targetProduct, { resetForm: false })
+  }
+
   loadProducts()
 
   return {
     unmount() {
       disposed = true
       revision += 1
+      app.quoteSync = null
+      if (assistantHandle && typeof assistantHandle.unmount === 'function') {
+        assistantHandle.unmount()
+      }
+      assistantHandle = null
     },
   }
 }

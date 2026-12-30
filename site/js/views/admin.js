@@ -33,6 +33,7 @@ export function mount(root, app) {
   let metricsRows = []
   let busyAction = false
   let metricsTimer = null
+  let activeTab = 'catalog'
 
   if (!app.session.adminKnownPlans || typeof app.session.adminKnownPlans !== 'object') {
     app.session.adminKnownPlans = {}
@@ -70,6 +71,129 @@ export function mount(root, app) {
     id: 'admin-demo-review',
     text: '生成演示待审单',
   })
+  const reviewCountBadge = h('span', {
+    class: 'badge badge-review',
+    id: 'admin-review-count',
+    text: '0',
+    hidden: true,
+  })
+
+  const tabDefinitions = [
+    { key: 'catalog', label: '产品与方案' },
+    { key: 'review', label: '人工复核', extra: reviewCountBadge },
+    { key: 'metrics', label: '访问趋势' },
+  ]
+  const tabBar = h('div', {
+    class: 'subtabs',
+    id: 'admin-tabs',
+    attrs: { role: 'tablist', 'aria-label': '运营模块' },
+  })
+  const tabButtons = {}
+  for (const def of tabDefinitions) {
+    const btn = h(
+      'button',
+      {
+        type: 'button',
+        class: `subtab${def.key === activeTab ? ' active' : ''}`,
+        dataset: { adminTab: def.key },
+        attrs: {
+          role: 'tab',
+          'aria-selected': def.key === activeTab ? 'true' : 'false',
+        },
+        on: { click: () => setTab(def.key) },
+      },
+      def.label,
+      def.extra || null
+    )
+    tabButtons[def.key] = btn
+    tabBar.append(btn)
+  }
+
+  const catalogPanel = h(
+    'div',
+    { class: 'panel', id: 'admin-panel-catalog', attrs: { role: 'tabpanel' } },
+    h(
+      'div',
+      { class: 'section-head' },
+      h(
+        'div',
+        {},
+        h('h2', { class: 'section-title', text: '产品与方案配置' }),
+        h('p', {
+          class: 'section-sub',
+          text: '调整方案费率、试算系数、投保参数或上下架状态。',
+        })
+      )
+    ),
+    h(
+      'div',
+      { class: 'form-grid', style: 'margin-bottom:16px' },
+      h(
+        'label',
+        { class: 'field-block' },
+        h('span', { class: 'field-label', text: '产品' }),
+        productSelect
+      ),
+      h(
+        'label',
+        { class: 'field-block' },
+        h('span', { class: 'field-label', text: '保障方案' }),
+        planSelect
+      )
+    ),
+    editorBox
+  )
+
+  const reviewPanel = h(
+    'div',
+    { class: 'panel', id: 'admin-panel-review', attrs: { role: 'tabpanel' }, hidden: true },
+    h(
+      'div',
+      { class: 'section-head' },
+      h(
+        'div',
+        {},
+        h('h2', { class: 'section-title', text: '人工复核队列' }),
+        h('p', {
+          class: 'section-sub',
+          text: '处理待人工核保投保单：通过后开放支付，拒绝后自动关闭。',
+        })
+      ),
+      h('div', { class: 'section-actions' }, app.live ? null : demoReviewBtn)
+    ),
+    queueBox
+  )
+
+  const metricsPanel = h(
+    'div',
+    { class: 'panel', id: 'admin-panel-metrics', attrs: { role: 'tabpanel' }, hidden: true },
+    h(
+      'div',
+      { class: 'section-head' },
+      h(
+        'div',
+        {},
+        h('h2', { class: 'section-title', text: '访问趋势' }),
+        h('p', {
+          class: 'section-sub',
+          text: '每日 PV / UV / DAU 汇总与明细。',
+        })
+      )
+    ),
+    metricsBox
+  )
+
+  function setTab(nextKey) {
+    activeTab = ['catalog', 'review', 'metrics'].includes(nextKey) ? nextKey : 'catalog'
+    for (const [key, btn] of Object.entries(tabButtons)) {
+      const selected = key === activeTab
+      btn.classList.toggle('active', selected)
+      btn.setAttribute('aria-selected', selected ? 'true' : 'false')
+    }
+    catalogPanel.hidden = activeTab !== 'catalog'
+    reviewPanel.hidden = activeTab !== 'review'
+    metricsPanel.hidden = activeTab !== 'metrics'
+  }
 
   mountDom(
     root,
@@ -78,14 +202,14 @@ export function mount(root, app) {
       { class: 'panel token-panel' },
       h(
         'div',
-        { class: 'section-head' },
+        { class: 'section-head', style: 'margin-bottom:8px' },
         h(
           'div',
           {},
-          h('h2', { class: 'section-title', text: '运营管理与离线看板' }),
+          h('h2', { class: 'section-title', text: '运营管理' }),
           h('p', {
             class: 'section-sub',
-            text: '运营写操作均校验 X-Admin；改费率 / 改因子 / 改方案 / 上下架后产品聚合缓存立即失效，只影响后续试算，不改动旧单锁价快照。',
+            text: '配置产品费率、处理人工复核与查看访问趋势。',
           })
         )
       ),
@@ -95,7 +219,7 @@ export function mount(root, app) {
         h(
           'label',
           { class: 'field-block' },
-          h('span', { class: 'field-label', text: 'ADMIN_TOKEN 管理令牌' }),
+          h('span', { class: 'field-label', text: '管理令牌' }),
           tokenInput
         ),
         refreshAdminBtn
@@ -103,83 +227,10 @@ export function mount(root, app) {
       tokenHint,
       messageBox
     ),
-    h(
-      'div',
-      { class: 'admin-grid' },
-      h(
-        'div',
-        { class: 'panel' },
-        h(
-          'div',
-          { class: 'section-head' },
-          h(
-            'div',
-            {},
-            h('h2', { class: 'section-title', text: '产品与方案配置' }),
-            h('p', {
-              class: 'section-sub',
-              text: '修改保障方案费率、试算因子、方案参数或上下架状态；错误令牌返回 HTTP 403，非法配置返回 HTTP 400。',
-            })
-          )
-        ),
-        h(
-          'div',
-          { class: 'form-grid' },
-          h(
-            'label',
-            { class: 'field-block' },
-            h('span', { class: 'field-label', text: '产品' }),
-            productSelect
-          ),
-          h(
-            'label',
-            { class: 'field-block' },
-            h('span', { class: 'field-label', text: '保障方案（含已下架已知方案）' }),
-            planSelect
-          )
-        ),
-        editorBox
-      ),
-      h(
-        'div',
-        { class: 'panel' },
-        h(
-          'div',
-          { class: 'section-head' },
-          h(
-            'div',
-            {},
-            h('h2', { class: 'section-title', text: '人工复核队列' }),
-            h('p', {
-              class: 'section-sub',
-              text: '列出 UNDERWRITING_REVIEW 投保单：审核通过 → PENDING（重置支付过期窗口）；审核拒绝 → CLOSED。',
-            })
-          ),
-          h('div', { class: 'section-actions' }, app.live ? null : demoReviewBtn)
-        ),
-        queueBox
-      )
-    ),
-    h(
-      'div',
-      { class: 'panel' },
-      h(
-        'div',
-        { class: 'section-head' },
-        h(
-          'div',
-          {},
-          h('h2', { class: 'section-title', text: 'PV / UV / DAU 日趋势' }),
-          h('p', {
-            class: 'section-sub',
-            text: app.live
-              ? '读取 /api/metrics 日汇总（按分钟预统计，数据可能延迟数秒）。'
-              : '离线演示引擎：近 6 日为确定性演示基线，当日为当前浏览器真实访问事件（同一事件 ID 幂等去重）。',
-          })
-        )
-      ),
-      metricsBox
-    )
+    tabBar,
+    catalogPanel,
+    reviewPanel,
+    metricsPanel
   )
 
   function setMessage(text, tone = 'info') {
@@ -264,13 +315,11 @@ export function mount(root, app) {
   function renderTokenHint() {
     clear(tokenHint)
     if (app.live) {
-      tokenHint.textContent =
-        '请输入本地服务启动时配置的 ADMIN_TOKEN；未配置、缺失或错误统一返回 HTTP 403。'
+      tokenHint.textContent = '请输入服务启动时配置的 ADMIN_TOKEN。'
     } else {
       tokenHint.append(
-        document.createTextNode('离线演示管理令牌：'),
-        h('code', { id: 'admin-token-hint-code', text: OFFLINE_ADMIN_TOKEN }),
-        document.createTextNode('（输入后执行运营操作；错误令牌返回 HTTP 403）。')
+        document.createTextNode('演示令牌：'),
+        h('code', { id: 'admin-token-hint-code', text: OFFLINE_ADMIN_TOKEN })
       )
     }
   }
@@ -603,27 +652,19 @@ export function mount(root, app) {
       h(
         'div',
         { class: 'admin-form-section' },
-        h('h4', { text: '修改费率（PUT /api/admin/plans/{planId}/rate）' }),
-        rateForm,
-        h('div', {
-          class: 'field-hint',
-          text: '保存后显式淘汰产品聚合缓存与列表缓存；需重新试算查看新价格。',
-        })
+        h('h4', { text: '基础费率 / 年利率' }),
+        rateForm
       ),
       h(
         'div',
         { class: 'admin-form-section' },
-        h('h4', { text: '修改试算因子（PUT /api/admin/plans/{planId}/factors/{dimension}/{value}）' }),
-        factorForm,
-        h('div', {
-          class: 'field-hint',
-          text: '选择已有维度与取值并修改乘数；新乘数立即参与后续试算。',
-        })
+        h('h4', { text: '试算系数' }),
+        factorForm
       ),
       h(
         'div',
         { class: 'admin-form-section' },
-        h('h4', { text: '编辑方案参数与上下架（PUT /api/admin/plans/{planId}）' }),
+        h('h4', { text: '方案参数与上下架' }),
         planForm,
         h(
           'div',
@@ -635,11 +676,7 @@ export function mount(root, app) {
             text: '保存方案参数',
           }),
           toggleBtn
-        ),
-        h('div', {
-          class: 'field-hint',
-          text: '非法配置（负费率、范围倒置、职业/责任/期间不合法）返回 HTTP 400 与原因说明。',
-        })
+        )
       )
     )
     const planSaveBtn = editorBox.querySelector('#admin-plan-save')
@@ -675,11 +712,13 @@ export function mount(root, app) {
 
   function renderQueue() {
     clear(queueBox)
+    reviewCountBadge.textContent = String(queueRows.length)
+    reviewCountBadge.hidden = queueRows.length === 0
     if (!app.session.adminToken) {
       queueBox.append(
         h('div', {
           class: 'info-box',
-          text: '输入 ADMIN_TOKEN 并点击「刷新队列与指标」后加载待人工核保队列。',
+          text: '输入管理令牌并点击「刷新队列与指标」加载待人工核保队列。',
         })
       )
       return
@@ -691,7 +730,7 @@ export function mount(root, app) {
           { class: 'empty-state' },
           h('b', { text: '当前没有待人工核保的投保单' }),
           h('span', {
-            text: '当投保单携带 MANUAL_REVIEW 核保结论（如年龄达到高龄复核阈值或有既往住院史）提交时会进入 UNDERWRITING_REVIEW。',
+            text: '触发人工复核结论的投保单将在此处等待审核。',
           })
         )
       )
@@ -704,13 +743,13 @@ export function mount(root, app) {
         type: 'button',
         class: 'primary',
         dataset: { testid: 'approve-order', orderId: order.id },
-        text: '审核通过 → PENDING',
+        text: '审核通过',
       })
       const rejectBtn = h('button', {
         type: 'button',
         class: 'danger-btn',
         dataset: { testid: 'reject-order', orderId: order.id },
-        text: '审核拒绝 → CLOSED',
+        text: '审核拒绝',
       })
       approveBtn.addEventListener('click', async () => {
         if (busyAction) return
@@ -911,7 +950,7 @@ export function mount(root, app) {
         trendChart(metricsRows),
         h(
           'div',
-          { class: 'table-wrap' },
+          { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '日汇总指标明细表' },
           h(
             'table',
             { class: 'data-table', id: 'admin-metrics-table' },
@@ -929,13 +968,7 @@ export function mount(root, app) {
             ),
             h('tbody', {}, ...tableRows)
           )
-        ),
-        h('div', {
-          class: 'field-hint',
-          text: app.live
-            ? '数据来自 /api/metrics 日汇总表；访问事件按事件 ID 幂等去重。'
-            : '离线演示：历史 6 日为演示基线，当日 PV/UV/DAU 按当前浏览器访客与事件 ID 去重统计。',
-        })
+        )
       )
     )
   }

@@ -1,7 +1,6 @@
 import { createClient } from './api.js'
 import { uuid, toast, setGlobalStatus, errorText } from './ui.js'
 import { mount as mountQuote } from './views/quote.js'
-import { mount as mountAdvisor } from './views/advisor.js'
 import { mount as mountOrders } from './views/orders.js'
 import { mount as mountAdmin } from './views/admin.js'
 import { mount as mountReport } from './views/report.js'
@@ -9,13 +8,18 @@ import { closeDrawer } from './views/evidence.js'
 
 const SESSION_KEY = ['tti', 'v2', 'session'].join('.')
 const OFFLINE_KEY = ['tti', 'v2', 'offline'].join('.')
-const VIEW_NAMES = ['quote', 'advisor', 'orders', 'admin', 'report']
+const VIEW_NAMES = ['quote', 'orders', 'admin', 'report']
 const VIEW_MOUNTERS = {
   quote: mountQuote,
-  advisor: mountAdvisor,
   orders: mountOrders,
   admin: mountAdmin,
   report: mountReport,
+}
+const VIEW_TITLES = {
+  quote: '产品试算',
+  orders: '我的保单',
+  admin: '运营看板',
+  report: '评测报告',
 }
 
 function loadSession() {
@@ -45,8 +49,20 @@ class WorkbenchApp {
     this.sandbox = false
     this.currentView = null
     this.currentHandle = null
-    this.chat = { messages: [], route: null, sources: [], strategy: null, cache_hit: null, lastCard: null, topic: null }
+    this.chat = {
+      messages: [],
+      route: null,
+      sources: [],
+      strategy: null,
+      cache_hit: null,
+      lastCard: null,
+      topic: null,
+    }
     this.lastSubmittedOrderId = null
+    this.pendingAdvisorPrompt = null
+    this.expandAdvisorOnLoad = false
+    this.quoteSync = null
+    this.advisorControl = null
     this.navigating = false
   }
 
@@ -69,39 +85,46 @@ class WorkbenchApp {
 
   viewFromHash() {
     const raw = (location.hash || '').replace(/^#\/?/, '').trim()
+    if (raw === 'advisor') {
+      this.expandAdvisorOnLoad = true
+      return 'quote'
+    }
     return VIEW_NAMES.includes(raw) ? raw : 'quote'
   }
 
   async init() {
     const modeNode = document.getElementById('mode')
-    const hintNode = document.getElementById('hint')
-    const visitorNode = document.getElementById('visitor-tag')
     try {
       const mode = await this.client.mode()
       this.sandbox = Boolean(mode && mode.sandbox)
     } catch {
       this.sandbox = false
     }
-    if (this.live) {
-      modeNode.textContent = '本地联调 · Gateway 8180'
-      modeNode.classList.add('live')
-      hintNode.textContent = this.sandbox
-        ? '已连接本地网关（支付宝沙箱模式）。使用虚构资料，问题可能发送到已配置的模型服务。'
-        : '已连接本地网关与真实服务（试算、核保、助手与运营接口）。使用虚构资料，请勿输入真实个人信息。'
-    } else {
-      modeNode.textContent = 'GitHub Pages 离线演示'
-      modeNode.classList.remove('live')
-      hintNode.textContent =
-        '零后端本地演示引擎：V2 产品、四步试算、URule 核保模拟、投保状态机与消融报告均在本机运行，数据保存在浏览器 localStorage。'
+    const visitorBrief = `访客 ${this.session.visitor.slice(0, 8)}…`
+    if (modeNode) {
+      if (this.live) {
+        modeNode.textContent = '本地联调'
+        modeNode.classList.add('live')
+        modeNode.title = this.sandbox
+          ? `${visitorBrief} · 本地网关（支付宝沙箱模式）`
+          : `${visitorBrief} · 已连接本地网关`
+      } else {
+        modeNode.textContent = '离线演示'
+        modeNode.classList.remove('live')
+        modeNode.title = `${visitorBrief} · 浏览器本地演示引擎`
+      }
     }
-    visitorNode.textContent = `访客 ${this.session.visitor.slice(0, 8)}…`
-    visitorNode.title = this.session.visitor
 
     document.querySelectorAll('nav button[data-view]').forEach((button) => {
       button.addEventListener('click', () => this.navigate(button.dataset.view))
     })
     document.getElementById('reset').addEventListener('click', () => this.reset())
     window.addEventListener('hashchange', () => {
+      const raw = (location.hash || '').replace(/^#\/?/, '').trim()
+      if (raw === 'advisor') {
+        this.navigate('quote', { expandAdvisor: true })
+        return
+      }
       const next = this.viewFromHash()
       if (next !== this.currentView) this.navigate(next)
     })
@@ -111,11 +134,19 @@ class WorkbenchApp {
   }
 
   async navigate(view, options = {}) {
+    if (view === 'advisor') {
+      view = 'quote'
+      options = { ...options, expandAdvisor: true }
+    }
     if (!VIEW_NAMES.includes(view)) view = 'quote'
     if (this.navigating) return
     this.navigating = true
     try {
       closeDrawer()
+      if (this.currentView === view && view === 'quote' && this.advisorControl && options.expandAdvisor !== undefined) {
+        this.advisorControl.setExpanded(Boolean(options.expandAdvisor))
+        return
+      }
       if (this.currentHandle && typeof this.currentHandle.unmount === 'function') {
         try {
           this.currentHandle.unmount()
@@ -126,10 +157,12 @@ class WorkbenchApp {
       this.currentView = view
       this.currentHandle = null
       this.lastSubmittedOrderId = options.highlightOrderId || null
+      if (options.expandAdvisor) this.expandAdvisorOnLoad = true
       document.querySelectorAll('nav button[data-view]').forEach((button) => {
         const selected = button.dataset.view === view
         button.classList.toggle('selected', selected)
-        button.setAttribute('aria-current', selected ? 'page' : 'false')
+        if (selected) button.setAttribute('aria-current', 'page')
+        else button.removeAttribute('aria-current')
       })
       document.querySelectorAll('section.view').forEach((section) => {
         section.hidden = section.id !== `view-${view}`
@@ -143,13 +176,9 @@ class WorkbenchApp {
         const mounter = VIEW_MOUNTERS[view]
         this.currentHandle = (await mounter(root, this)) || null
       }
-      document.title = `天天有保 V2 · ${
-        { quote: '产品试算', advisor: 'AI 顾问', orders: '投保单 / 保单', admin: '运营看板', report: '评测报告' }[view]
-      }`
+      document.title = `${VIEW_TITLES[view] || '产品试算'} · 天天有保`
       if (!options.initial) {
-        this.client
-          .event({ id: uuid(), page: view, member: true })
-          .catch(() => {})
+        this.client.event({ id: uuid(), page: view, member: true }).catch(() => {})
       }
       setGlobalStatus('')
     } catch (err) {
@@ -183,6 +212,7 @@ class WorkbenchApp {
     const existing = this.session.quote || {}
     this.session.quote = {
       ...existing,
+      step: 3,
       productId,
       planId,
       underwriting: {
@@ -208,25 +238,46 @@ class WorkbenchApp {
       },
     }
     this.persistSession()
-    toast(`已带入核保结论 ${card.underwritingId?.slice(0, 8)}…，可继续试算并提交投保单`, 'success')
+    if (this.advisorControl) this.advisorControl.setExpanded(false)
+    toast(`已带入核保结论 ${card.underwritingId?.slice(0, 8)}…`, 'success')
+    if (this.currentView === 'quote' && typeof this.quoteSync === 'function') {
+      return this.quoteSync()
+    }
+    return this.navigate('quote')
+  }
+
+  startUnderwriting(productName) {
+    const prompt = productName ? `帮我核保${productName}` : '帮我核保'
+    if (this.currentView === 'quote' && this.advisorControl) {
+      this.advisorControl.send(prompt)
+      const card = document.getElementById('assistant-card')
+      if (card && window.innerWidth <= 1020) {
+        card.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }
+      return
+    }
+    this.pendingAdvisorPrompt = prompt
     return this.navigate('quote')
   }
 
   openProductQuote(productId) {
     this.session.quote = {
+      step: 1,
       productId,
       planId: null,
       form: null,
       underwriting: null,
     }
     this.persistSession()
+    if (this.advisorControl) this.advisorControl.setExpanded(false)
+    if (this.currentView === 'quote' && typeof this.quoteSync === 'function') {
+      return this.quoteSync()
+    }
     return this.navigate('quote')
   }
 
   reset() {
-    const ok = window.confirm(
-      '清除当前浏览器的演示记录并切换为新访客？已提交到本地服务的记录不会被删除。'
-    )
+    const ok = window.confirm('清除当前演示记录并开启新会话？')
     if (!ok) return
     try {
       localStorage.removeItem(SESSION_KEY)

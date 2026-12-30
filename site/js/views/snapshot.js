@@ -55,7 +55,7 @@ export function renderSnapshot(snapshot) {
       { class: 'snapshot-meta' },
       h('span', { text: `快照版本 v${snapshot.version ?? 1}` }),
       h('span', { text: `固化时间 ${formatTime(snapshot.capturedAt)}` }),
-      h('span', { text: '提交时刻锁定，后续改价、改因子或下架均不影响本单据' })
+      h('span', { text: '投保时刻锁定，保费与保障以本快照为准' })
     )
   )
 
@@ -64,7 +64,7 @@ export function renderSnapshot(snapshot) {
       '产品与保障方案',
       grid([
         ['产品', `${product.name || '—'}（${product.id || '—'}）`],
-        ['险种分类', `${kindLabel} · ${product.kind || '—'} / ${product.category || '—'}`],
+        ['险种分类', kindLabel],
         ['方案', `${plan.name || '—'}（${plan.id || '—'}）`],
         ['试算策略', `${plan.strategy || '—'}`],
         ['费率 / 年利率', String(plan.rate ?? '—')],
@@ -100,7 +100,7 @@ export function renderSnapshot(snapshot) {
       '因子明细',
       h(
         'div',
-        { class: 'table-wrap' },
+        { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '快照数据表' },
         h(
           'table',
           { class: 'data-table' },
@@ -177,7 +177,7 @@ export function renderSnapshot(snapshot) {
         '年度给付计划',
         h(
           'div',
-          { class: 'table-wrap' },
+          { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '快照数据表' },
           h(
             'table',
             { class: 'data-table' },
@@ -204,21 +204,13 @@ export function renderSnapshot(snapshot) {
   if (uw) {
     const decision = uw.decision || ''
     const meta = decisionMeta(decision)
-    const tone =
-      meta.tone === 'danger'
-        ? 'danger'
-        : meta.tone === 'warning'
-          ? 'review'
-          : meta.tone === 'success'
-            ? 'success'
-            : 'neutral'
     body.append(
       section(
         '核保结论引用',
         h(
           'div',
           { class: 'badge-row' },
-          badge(`${meta.label} · ${decision}`, tone),
+          badge(`${meta.label} · ${decision}`, meta.badgeTone),
           h('span', { class: 'mono break', text: uw.underwritingId || '' })
         ),
         grid([

@@ -196,7 +196,7 @@ export function statusTone(state) {
 }
 
 export const STATE_LABELS = {
-  QUEUED: '排队/已提交',
+  QUEUED: '受理中',
   PENDING: '待支付',
   UNDERWRITING_REVIEW: '待人工核保',
   ISSUED: '已出单',
@@ -204,8 +204,7 @@ export const STATE_LABELS = {
 }
 
 export function stateLabel(state) {
-  const descriptor = STATE_LABELS[state]
-  return descriptor ? `${state} · ${descriptor}` : String(state || '')
+  return STATE_LABELS[state] || String(state || '')
 }
 
 export {
